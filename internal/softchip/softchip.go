@@ -37,40 +37,6 @@ const (
 	Version = "md380-emu"
 )
 
-// Field IDs beyond those in dv3k.
-const (
-	fieldSpeechData  = 0x00
-	fieldChannelData = 0x01
-	fieldCMode       = 0x02
-	fieldSamples     = 0x03
-	fieldECMode      = 0x05
-	fieldDCMode      = 0x06
-	fieldTone        = 0x08
-	fieldInit        = 0x0B
-	fieldLowPower    = 0x10
-	fieldChannelFmt  = 0x15
-	fieldSpeechFmt   = 0x16
-	fieldSoftBits    = 0x17 // channel data with 4 bits for each
-	fieldCodecStart  = 0x2A
-	fieldCodecStop   = 0x2B
-	fieldCompand     = 0x32
-	fieldHalt        = 0x35
-	fieldGetCfg      = 0x36
-	fieldReadCfg     = 0x37
-	fieldCodecCfg    = 0x38
-	fieldChannel0    = 0x40
-	fieldDiscard     = 0x48
-	fieldDelayNUS    = 0x49
-	fieldDelayNNS    = 0x4A
-	fieldGain        = 0x4B
-)
-
-// Status in the answer to a setting.
-const (
-	accepted = 0
-	refused  = 1
-)
-
 // How the coded voice looks at a rate.
 type format int
 
@@ -171,7 +137,7 @@ func (c *Chip) work() {
 
 // answer does what p asks. An empty body is no answer.
 func (c *Chip) answer(p []byte) (typ byte, body []byte, err error) {
-	fields, ok := parse(p)
+	fields, ok := dv3k.Parse(p)
 	if !ok {
 		return 0, nil, nil // damaged
 	}
@@ -182,8 +148,8 @@ func (c *Chip) answer(p []byte) (typ byte, body []byte, err error) {
 		}
 		pcm := &PCM{}
 		for _, f := range fields {
-			if f.id == fieldSpeechData {
-				pcm = samples(f.data)
+			if f.ID == dv3k.FieldSpeechData {
+				pcm = samples(f.Data)
 			}
 		}
 		c.amplify(pcm, c.inGain)
@@ -198,11 +164,11 @@ func (c *Chip) answer(p []byte) (typ byte, body []byte, err error) {
 		}
 		frame, n := ambe2.Silence, Samples
 		for _, f := range fields {
-			switch f.id {
-			case fieldChannelData, fieldSoftBits:
+			switch f.ID {
+			case dv3k.FieldChannelData, dv3k.FieldSoftBits:
 				frame = c.frame(f)
-			case fieldSamples:
-				n = int(f.data[0])
+			case dv3k.FieldSamples:
+				n = int(f.Data[0])
 			}
 		}
 		pcm, err := c.vocoder.Decode(frame)
@@ -213,7 +179,7 @@ func (c *Chip) answer(p []byte) (typ byte, body []byte, err error) {
 		return dv3k.Speech, speechData(pcm, n), nil
 	default:
 		for _, f := range fields {
-			if f.id == dv3k.FieldReset || f.id == dv3k.FieldSoftReset {
+			if f.ID == dv3k.FieldReset || f.ID == dv3k.FieldSoftReset {
 				c.reset()
 				return dv3k.Control, []byte{dv3k.FieldReady}, nil
 			}
@@ -224,58 +190,58 @@ func (c *Chip) answer(p []byte) (typ byte, body []byte, err error) {
 }
 
 // control is the answer to one field of a control packet.
-func (c *Chip) control(f field) []byte {
-	status := byte(accepted)
-	switch f.id {
+func (c *Chip) control(f dv3k.Field) []byte {
+	status := byte(dv3k.Accepted)
+	switch f.ID {
 	case dv3k.FieldRateT:
-		switch f.data[0] {
+		switch f.Data[0] {
 		case dv3k.RateTFEC:
 			c.format, c.muted = fec, false
 		case dv3k.RateTNoFEC:
 			c.format, c.muted = noFEC, false
 		default:
-			c.muted, status = true, refused
+			c.muted, status = true, dv3k.Refused
 		}
 	case dv3k.FieldRateP:
-		switch dv3k.RateP(f.data) {
+		switch dv3k.RateP(f.Data) {
 		case dv3k.RateFEC:
 			c.format, c.muted = fec, false
 		case dv3k.RateNoFEC:
 			c.format, c.muted = noFEC, false
 		default:
-			c.muted, status = true, refused
+			c.muted, status = true, dv3k.Refused
 		}
 	case dv3k.FieldParityMode:
-		c.parity = f.data[0] != 0
-	case fieldGain:
-		c.inGain, c.outGain = factor(f.data[0]), factor(f.data[1])
+		c.parity = f.Data[0] != 0
+	case dv3k.FieldGain:
+		c.inGain, c.outGain = factor(f.Data[0]), factor(f.Data[1])
 	case dv3k.FieldProductID:
-		return append([]byte{f.id}, Product+"\x00"...)
+		return append([]byte{f.ID}, Product+"\x00"...)
 	case dv3k.FieldVersion:
-		return append([]byte{f.id}, Version+"\x00"...)
-	case fieldGetCfg, fieldReadCfg:
-		return []byte{f.id, 0, 0, 0}
-	case fieldHalt:
+		return append([]byte{f.ID}, Version+"\x00"...)
+	case dv3k.FieldGetCfg, dv3k.FieldReadCfg:
+		return []byte{f.ID, 0, 0, 0}
+	case dv3k.FieldHalt:
 		return nil
-	case fieldCompand, fieldChannelFmt, fieldSpeechFmt:
+	case dv3k.FieldCompand, dv3k.FieldChannelFmt, dv3k.FieldSpeechFmt:
 		// Other forms of the data: only the usual one is there.
-		for _, b := range f.data {
+		for _, b := range f.Data {
 			if b != 0 {
-				status = refused
+				status = dv3k.Refused
 			}
 		}
-	case fieldChannel0, fieldInit, fieldECMode, fieldDCMode, fieldLowPower,
-		fieldDiscard, fieldDelayNUS, fieldDelayNNS:
+	case dv3k.FieldChannel0, dv3k.FieldInit, dv3k.FieldECMode, dv3k.FieldDCMode, dv3k.FieldLowPower,
+		dv3k.FieldDiscard, dv3k.FieldDelayNUS, dv3k.FieldDelayNNS:
 		// Nothing here depends on them, or they only fine-tune the chip.
 	default:
-		status = refused
+		status = dv3k.Refused
 	}
-	return []byte{f.id, status}
+	return []byte{f.ID, status}
 }
 
 // channelData is the field with a coded frame.
 func (c *Chip) channelData(f ambe2.Frame) []byte {
-	out := []byte{fieldChannelData, byte(c.format.bits())}
+	out := []byte{dv3k.FieldChannelData, byte(c.format.bits())}
 	if c.format == noFEC {
 		b := ambe2.Shuffle(f)
 		return append(out, b[:]...)
@@ -285,13 +251,13 @@ func (c *Chip) channelData(f ambe2.Frame) []byte {
 }
 
 // frame is the coded frame in a field; silence if it cannot be read.
-func (c *Chip) frame(f field) ambe2.Frame {
-	n := int(f.data[0])
+func (c *Chip) frame(f dv3k.Field) ambe2.Frame {
+	n := int(f.Data[0])
 	if n != c.format.bits() {
 		return ambe2.Silence
 	}
-	b := f.data[1:]
-	if f.id == fieldSoftBits {
+	b := f.Data[1:]
+	if f.ID == dv3k.FieldSoftBits {
 		// Two bits in a byte, each with how sure the receiver was of it. The
 		// top bit of the four is the bit itself.
 		hard := make([]byte, 9)
@@ -331,7 +297,7 @@ func speechData(pcm *PCM, n int) []byte {
 		n = Samples
 	}
 	out := make([]byte, 0, 2+2*n)
-	out = append(out, fieldSpeechData, byte(n))
+	out = append(out, dv3k.FieldSpeechData, byte(n))
 	for i := range n {
 		out = binary.BigEndian.AppendUint16(out, uint16(pcm[min(i, Samples-1)]))
 	}

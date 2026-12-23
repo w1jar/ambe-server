@@ -41,6 +41,18 @@ func TestList(t *testing.T) {
 	}
 }
 
+func TestStickNames(t *testing.T) {
+	for name, want := range map[string]bool{
+		"usb-FTDI_DVstick-33_DV330001-if00-port0":   true,
+		"usb-FTDI_ThumbDV_DV0001-if00-port0":        true,
+		"usb-FTDI_FT232R_USB_UART_A0001-if00-port0": false,
+	} {
+		if stick.MatchString(name) != want {
+			t.Errorf("%s: %v", name, !want)
+		}
+	}
+}
+
 func TestClaim(t *testing.T) {
 	f := finder(t)
 	usb1 := filepath.Join(f.Dir, "ttyUSB1")

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -74,22 +75,31 @@ func (c *chip) read(done <-chan struct{}) {
 // setup resets the chip and turns its parity fields off. That is how clients
 // written for an AMBEserver expect to find it.
 func (c *chip) setup(ctx context.Context) error {
-	if _, err := c.ask(ctx, dv3k.New(dv3k.Control, dv3k.FieldReset), dv3k.FieldReady, resetWait); err != nil {
+	if _, err := c.ask(ctx, dv3k.New(dv3k.Control, dv3k.FieldReset), resetWait, dv3k.FieldReady); err != nil {
 		return fmt.Errorf("reset the chip: %w", err)
 	}
 	// After a reset the chip wants parity until it is told otherwise.
-	if _, err := c.ask(ctx, dv3k.NewParity(dv3k.Control, dv3k.FieldParityMode, 0), dv3k.FieldParityMode, controlWait); err != nil {
+	if _, err := c.ask(ctx, dv3k.NewParity(dv3k.Control, dv3k.FieldParityMode, 0), controlWait, dv3k.FieldParityMode); err != nil {
 		return fmt.Errorf("turn the chip's parity off: %w", err)
 	}
 	return nil
 }
 
+// about asks the chip about itself, by the IDs of the fields for that.
+func (c *chip) about(ctx context.Context, info map[byte][]byte, ids ...byte) {
+	for _, id := range ids {
+		if b, err := c.ask(ctx, dv3k.New(dv3k.Control, id), controlWait, id); err == nil {
+			info[id] = b
+		}
+	}
+}
+
 // identity is the chip's name and version, for people.
-func (c *chip) identity(ctx context.Context) string {
+func identity(info map[byte][]byte) string {
 	var out []string
 	for _, id := range []byte{dv3k.FieldProductID, dv3k.FieldVersion} {
-		b, err := c.ask(ctx, dv3k.New(dv3k.Control, id), id, controlWait)
-		if err != nil {
+		b, ok := info[id]
+		if !ok {
 			continue
 		}
 		name, _, _ := strings.Cut(string(b), "\x00")
@@ -107,9 +117,21 @@ func (c *chip) identity(ctx context.Context) string {
 	return strings.Join(out, " ")
 }
 
+// channels sets up the channels of a chip that has several. It fails if one
+// does not answer.
+func (c *chip) channels(ctx context.Context) error {
+	for n := range Channels {
+		// The answer may or may not start with the channel.
+		if _, err := c.ask(ctx, forChannel(n, dv3k.Control, restore), controlWait, dv3k.FieldChannel0+byte(n), restore[0]); err != nil {
+			return fmt.Errorf("channel %d: %w", n+1, err)
+		}
+	}
+	return nil
+}
+
 // ask sends a control packet and waits for the control packet that starts
-// with the field want. Anything else that comes meanwhile is dropped.
-func (c *chip) ask(ctx context.Context, req []byte, want byte, wait time.Duration) ([]byte, error) {
+// with one of the fields want. Anything else that comes meanwhile is dropped.
+func (c *chip) ask(ctx context.Context, req []byte, wait time.Duration, want ...byte) ([]byte, error) {
 	if err := c.write(req); err != nil {
 		return nil, err
 	}
@@ -121,7 +143,7 @@ func (c *chip) ask(ctx context.Context, req []byte, want byte, wait time.Duratio
 		case err := <-c.failed:
 			return nil, err
 		case p := <-c.packets:
-			if id, data, ok := dv3k.ControlField(p); ok && id == want {
+			if id, data, ok := dv3k.ControlField(p); ok && slices.Contains(want, id) {
 				return data, nil
 			}
 		case <-timeout:

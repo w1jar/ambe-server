@@ -39,7 +39,7 @@ p { margin: 6px 0; }
 
 fieldset { border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 14px 16px; min-width: 0; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; align-items: end; }
 label { display: block; font-size: 13px; color: var(--muted); }
-.w-name, .w-device { grid-column: span 4; } .w-type, .w-baud { grid-column: span 3; } .w-port { grid-column: span 2; }
+.w-name, .w-device { grid-column: span 4; } .w-type, .w-baud { grid-column: span 3; } .w-port { grid-column: span 2; } .w-split { grid-column: span 5; }
 .w-buttons { grid-column: span 3; display: flex; gap: 8px; justify-content: flex-end; }
 input, select, button { font: inherit; color: var(--fg); }
 input, select { font-size: 15px; display: block; width: 100%; height: 36px; margin-top: 3px; padding: 0 9px; background: var(--field); border: 1px solid var(--line); border-radius: 7px; }
@@ -54,7 +54,7 @@ pre { margin: 0; padding: 12px 16px; max-height: 320px; overflow: auto; font: 12
 #output { margin-top: 10px; border-top: 1px solid var(--line); }
 @media (max-width: 640px) {
   input, select { font-size: 16px; }
-  .w-name, .w-device, .w-baud, .w-buttons { grid-column: 1 / -1; } .w-type { grid-column: span 7; } .w-port { grid-column: span 5; }
+  .w-name, .w-device, .w-baud, .w-split, .w-buttons { grid-column: 1 / -1; } .w-type { grid-column: span 7; } .w-port { grid-column: span 5; }
   .w-buttons { order: 1; }
 }
 </style>
@@ -144,7 +144,7 @@ function encoderRow(e) {
   if (e.ready && !e.software && e.chip) what.push(e.chip);
   const row = el('div', {className: 'encoder'},
     el('span', {className: 'dot ' + dot}),
-    el('span', {className: 'name'}, e.name),
+    el('span', {className: 'name'}, e.name + (e.channels > 1 ? ', channel ' + e.channel : '')),
     el('span', {className: 'state'}, state),
     el('div', {className: 'more'}, what.join(' · ')));
   if (!e.ready && e.problem) row.append(el('div', {className: 'more problem'}, sentence(e.problem)));
@@ -160,7 +160,14 @@ function encoderRow(e) {
 }
 
 let drawn = '';
+let several = new Set(); // names of encoders whose stick has several channels
 function drawStatus(s) {
+  const names = s.encoders.filter(e => e.channels > 1).map(e => e.name);
+  if (names.some(n => !several.has(n)) || new Set(names).size !== several.size) {
+    several = new Set(names);
+    // The form has a choice for these; not while someone types in it.
+    if (edited && !$('form').contains(document.activeElement)) drawForm();
+  }
   show($('about'), [s.version, s.host, 'up ' + span(s.uptime * 1000)].filter(Boolean).join(' · '));
   // Drawn only when something shown is different.
   const rows = s.encoders.map(encoderRow), now = rows.map(r => r.outerHTML).join('');
@@ -208,7 +215,7 @@ const changed = () => JSON.stringify(saved) !== JSON.stringify(edited);
 
 // complete gives every encoder the same fields, so that settings compare.
 function complete(s) {
-  return {idle: s.idle, encoders: s.encoders.map(e => ({name: e.name, type: e.type, port: e.port, device: e.device || '', baud: e.baud || 0}))};
+  return {idle: s.idle, encoders: s.encoders.map(e => ({name: e.name, type: e.type, port: e.port, device: e.device || '', baud: e.baud || 0, split: !!e.split}))};
 }
 
 async function loadSettings(first) {
@@ -237,13 +244,15 @@ function encoderFields(e, i) {
   for (const d of devices) ports.push([d.path, d.name]);
   if (stick && !ports.some(p => p[0] === e.device)) ports.push([e.device, e.device + ' (not there now)']);
   const name = el('input', {value: e.name, maxLength: 40, required: true, oninput: () => { e.name = name.value; buttons(); }});
-  const port = el('input', {type: 'number', value: e.port, min: 1024, max: 65535, required: true, oninput: () => { e.port = port.valueAsNumber || 0; buttons(); }});
+  const port = el('input', {type: 'number', value: e.port, min: 1024, max: 65535, required: true, oninput: () => { e.port = port.valueAsNumber || 0; buttons(); },
+    onchange: () => { if (e.split) drawForm(); }});
   return el('fieldset', {ariaLabel: 'Encoder ' + (i + 1)},
     el('label', {className: 'w-name'}, 'Name', name),
     el('label', {className: 'w-type'}, 'Type', select(e.type, [['stick', 'AMBE stick'], ['software', 'Software vocoder']], v => {
       e.type = v;
       e.device = v === 'stick' ? 'auto' : '';
       e.baud = 0;
+      e.split = false;
     })),
     el('label', {className: 'w-port'}, 'UDP port', port),
     el('div', {className: 'w-buttons'},
@@ -252,7 +261,9 @@ function encoderFields(e, i) {
       el('button', {type: 'button', ariaLabel: 'Remove ' + e.name, disabled: all.length === 1,
         onclick: () => { all.splice(i, 1); drawForm(); }}, 'Remove')),
     stick ? el('label', {className: 'w-device'}, 'Serial port', select(e.device, ports, v => { e.device = v; })) : null,
-    stick ? el('label', {className: 'w-baud'}, 'Speed', select(String(e.baud), [['0', 'Find it out'], ['460800', '460800'], ['230400', '230400 (older sticks)']], v => { e.baud = Number(v); })) : null);
+    stick ? el('label', {className: 'w-baud'}, 'Speed', select(String(e.baud), [['0', 'Find it out'], ['460800', '460800'], ['230400', '230400 (older sticks)'], ['921600', '921600 (three channels)']], v => { e.baud = Number(v); })) : null,
+    stick && (e.split || several.has(e.name)) ? el('label', {className: 'w-split'}, 'Its three channels', select(String(e.split), [
+      ['false', 'Share the UDP port'], ['true', 'UDP ports ' + e.port + ', ' + (e.port + 1) + ' and ' + (e.port + 2)]], v => { e.split = v === 'true'; })) : null);
 }
 
 function buttons() {
@@ -278,7 +289,7 @@ function add(type) {
   let n = names.length + 1;
   while (names.includes('Encoder ' + n)) n++;
   const port = edited.encoders.length ? edited.encoders[0].port : 2460;
-  edited.encoders.push({name: 'Encoder ' + n, type, port, device: type === 'stick' ? 'auto' : '', baud: 0});
+  edited.encoders.push({name: 'Encoder ' + n, type, port, device: type === 'stick' ? 'auto' : '', baud: 0, split: false});
   drawForm();
 }
 

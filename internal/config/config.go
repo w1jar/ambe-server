@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/w1jar/ambe-server/internal/devices"
+	"github.com/w1jar/ambe-server/internal/server"
 )
 
 // Types of encoder.
@@ -40,7 +41,8 @@ type Settings struct {
 	Encoders []Encoder `json:"encoders"`
 }
 
-// Encoder is one stick or one software vocoder.
+// Encoder is one stick, which can have several channels, or one software
+// vocoder.
 type Encoder struct {
 	Name string `json:"name"`
 	Type string `json:"type"`
@@ -49,6 +51,9 @@ type Encoder struct {
 	// For sticks:
 	Device string `json:"device,omitempty"` // a path, or devices.Auto
 	Baud   int    `json:"baud,omitempty"`   // 0 finds it out
+	// Split gives each channel of a stick with several a port of its own:
+	// Port and the ones after it.
+	Split bool `json:"split,omitempty"`
 }
 
 // Default is an ordinary AMBEserver: one stick, on the usual port.
@@ -88,10 +93,13 @@ func (s *Settings) Check() error {
 		names[e.Name] = true
 		switch e.Type {
 		case Software:
-			e.Device, e.Baud = "", 0
+			e.Device, e.Baud, e.Split = "", 0, false
 		case Stick:
 			if e.Baud != 0 && !slices.Contains(devices.Speeds, e.Baud) {
 				return fmt.Errorf("%s: sticks do not work at %d baud", e.Name, e.Baud)
+			}
+			if last := e.Port + server.Channels - 1; e.Split && last > 65535 {
+				return fmt.Errorf("%s: the UDP ports of its channels would go up to %d, beyond 65535", e.Name, last)
 			}
 			if e.Device == devices.Auto {
 				break

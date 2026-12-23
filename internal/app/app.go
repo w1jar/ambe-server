@@ -116,7 +116,7 @@ func (a *App) apply() {
 	slices.Sort(chosen)
 	var specs []server.Spec
 	for _, e := range a.settings.Encoders {
-		spec := server.Spec{Name: e.Name, Port: e.Port}
+		spec := server.Spec{Name: e.Name, Port: e.Port, Split: e.Split}
 		if e.Type == config.Software {
 			spec.Software, spec.Key, spec.Open = true, config.Software, a.openSoftware
 		} else {

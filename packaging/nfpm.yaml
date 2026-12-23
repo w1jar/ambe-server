@@ -11,8 +11,8 @@ maintainer: ambe-server <noreply@users.noreply.github.com>
 homepage: https://w1jar.github.io/ambe-server/
 description: |
   AMBE vocoder on the network.
-  Puts DVSI AMBE-3000 vocoder chips on USB sticks or serial boards (ThumbDV,
-  DV3000U) on the network over UDP, for programs that code and decode digital
+  Puts DVSI AMBE-3000 and AMBE-3003 vocoder chips on USB sticks or serial
+  boards (ThumbDV, DV3000U, DVstick 33) on the network over UDP, for programs that code and decode digital
   voice with an AMBEserver. Can use a software vocoder in place of a stick.
   Settings and status are in a control panel for a web browser.
 

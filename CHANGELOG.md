@@ -9,6 +9,7 @@ First version.
 - Server for AMBE-3000 sticks (ThumbDV, DV3000U) over UDP, for programs that use an AMBEserver
 - Web control panel with settings and live status
 - Software vocoder for DMR, YSF and NXDN, installed from the panel
+- The three channels of a DVstick 33, for three clients at once
 - Several encoders at once, sticks and software vocoders, on one UDP port or on several
 - Sticks and their speed are found automatically
 - A clean chip for each new client

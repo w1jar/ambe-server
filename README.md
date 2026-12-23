@@ -1,6 +1,6 @@
 # ambe-server
 
-Codes and decodes digital voice for programs on your network. It works as an ordinary AMBEserver: it puts a DVSI AMBE-3000 vocoder chip on a USB stick or serial board (ThumbDV, DV3000U) on the network over UDP, one datagram for each of the chip's own packets.
+Codes and decodes digital voice for programs on your network. It works as an ordinary AMBEserver: it puts a DVSI AMBE-3000 or AMBE-3003 vocoder chip on a USB stick or serial board (ThumbDV, DV3000U, DVstick 33) on the network over UDP, one datagram for each of the chip's own packets.
 
 Beyond that, it has:
 
@@ -30,11 +30,13 @@ The control panel is at `http://<address of this computer>:2460`.
 
 An encoder is one stick or one software vocoder, and serves one client at a time. Add as many as you need in the panel, up to 16.
 
+A stick with three channels, the DVstick 33, serves three clients at once. The server sees that by itself and shows the channels as three encoders. They share the UDP port, or get three ports in a row (a setting that appears once the stick works). To a client, each is a stick of its own: a client that resets its chip does not disturb the other two.
+
 - Encoders with the **same UDP port** share its clients: each new client gets the first encoder that is free, in the order of the list.
 - An encoder with **a port of its own** is chosen by the port, for example a stick for D-Star next to software vocoders for DMR.
 - When all are taken, others wait until a client has been quiet for the time in the settings (10 seconds). A client that restarts gets its encoder back at once if it begins with a reset, as nodespot does.
 
-"Find the stick" uses the first free USB stick that looks like an AMBE stick. Choose the serial port yourself for a board on other ports, or to tell two sticks apart. Sticks run at 460800 or 230400 baud; the server finds out which.
+"Find the stick" uses the first free USB stick that looks like an AMBE stick. Choose the serial port yourself for a board on other ports, or to tell two sticks apart. Sticks run at 460800, 230400 or, with three channels, 921600 baud; the server finds out which, within about ten seconds.
 
 ### Software vocoder
 

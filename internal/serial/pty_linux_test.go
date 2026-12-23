@@ -38,7 +38,7 @@ func pty(t *testing.T) (*os.File, string) {
 
 func TestOpenRaw(t *testing.T) {
 	m, path := pty(t)
-	p, err := Open(path, 460800)
+	p, err := Open(path, 460800, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestOpenRaw(t *testing.T) {
 	raw, _ := p.SyscallConn()
 	_ = raw.Control(func(fd uintptr) {
 		tio, err := unix.IoctlGetTermios(int(fd), unix.TCGETS2)
-		if err != nil || tio.Ospeed != 460800 || tio.Ispeed != 460800 {
+		if err != nil || tio.Ospeed != 460800 || tio.Ispeed != 460800 || tio.Cflag&unix.CRTSCTS != 0 {
 			t.Errorf("speed: %v, %+v", err, tio)
 		}
 	})
@@ -75,7 +75,7 @@ func TestOpenRaw(t *testing.T) {
 
 func TestCloseEndsRead(t *testing.T) {
 	_, path := pty(t)
-	p, err := Open(path, 230400)
+	p, err := Open(path, 230400, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,12 +99,28 @@ func TestOpenRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{file, file + "-missing"} {
-		if p, err := Open(path, 460800); err == nil {
+		if p, err := Open(path, 460800, false); err == nil {
 			p.Close()
 			t.Errorf("%s opened", path)
 		}
 	}
-	if _, err := Open(file, 0); err == nil {
+	if _, err := Open(file, 0, false); err == nil {
 		t.Error("speed 0 taken")
 	}
+}
+
+func TestFlowControl(t *testing.T) {
+	_, path := pty(t)
+	p, err := Open(path, 921600, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	raw, _ := p.SyscallConn()
+	_ = raw.Control(func(fd uintptr) {
+		tio, err := unix.IoctlGetTermios(int(fd), unix.TCGETS2)
+		if err != nil || tio.Ospeed != 921600 || tio.Cflag&unix.CRTSCTS == 0 {
+			t.Errorf("%v, %+v", err, tio)
+		}
+	})
 }

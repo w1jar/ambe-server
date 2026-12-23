@@ -3,7 +3,8 @@
 // a datagram of its own.
 //
 // A chip (here: an encoder, though it decodes too) keeps state from frame to
-// frame, so one client uses it at a time. Encoders on the same UDP port are a
+// frame, so one client uses it at a time. A chip with several channels is an
+// encoder for each of them. Encoders on the same UDP port are a
 // pool: a new client gets one that is free. With one encoder on a port, that
 // is an ordinary AMBEserver.
 package server
@@ -35,6 +36,9 @@ const (
 type Spec struct {
 	Name string
 	Port int // UDP
+	// Split gives each channel of a chip with several its own port: Port and
+	// the ones after it.
+	Split bool
 	// Software is set for an encoder that is a program and not a chip.
 	Software bool
 	// Open opens the byte stream to the chip. It is called again whenever the
@@ -44,6 +48,14 @@ type Spec struct {
 	// Key stands for what Open opens. When the settings change, an encoder
 	// whose Key and Port are the same keeps running, and keeps its client.
 	Key string
+}
+
+func (s Spec) ports() []int {
+	out := []int{s.Port}
+	for n := 1; s.Split && n < Channels; n++ {
+		out = append(out, s.Port+n)
+	}
+	return out
 }
 
 // Server runs encoders. Set the fields before the first Apply.
@@ -56,10 +68,10 @@ type Server struct {
 
 	applying sync.Mutex // held for the whole of Apply
 
-	mu       sync.Mutex // for all below, and the encoders' and ports' fields
-	idle     time.Duration
-	encoders []*encoder // in the order of preference
-	ports    map[int]*port
+	mu    sync.Mutex // for all below, and the encoders' and ports' fields
+	idle  time.Duration
+	units []*unit // in the order of preference
+	ports map[int]*port
 
 	dropped  int
 	dropFrom netip.AddrPort
@@ -95,6 +107,8 @@ type datagram struct {
 	at     time.Time
 	reset  bool // it starts with a reset
 	change bool // it is the first of a new client
+
+	channel int // of the chip
 }
 
 // Apply makes specs the encoders, in this order of preference. idle is how
@@ -106,8 +120,8 @@ func (s *Server) Apply(specs []Spec, idle time.Duration) {
 
 	s.mu.Lock()
 	s.idle = idle
-	old := slices.Clone(s.encoders)
-	keep := make([]*encoder, len(specs))
+	old := slices.Clone(s.units)
+	keep := make([]*unit, len(specs))
 	// Those with the same name come first: of two software encoders on one
 	// port, the right one is to go.
 	for _, sameName := range []bool{true, false} {
@@ -115,8 +129,8 @@ func (s *Server) Apply(specs []Spec, idle time.Duration) {
 			if keep[i] != nil {
 				continue
 			}
-			at := slices.IndexFunc(old, func(e *encoder) bool {
-				return e.spec.Key == spec.Key && e.spec.Port == spec.Port && (!sameName || e.spec.Name == spec.Name)
+			at := slices.IndexFunc(old, func(u *unit) bool {
+				return u.spec.Key == spec.Key && u.spec.Port == spec.Port && u.spec.Split == spec.Split && (!sameName || u.spec.Name == spec.Name)
 			})
 			if at >= 0 {
 				keep[i] = old[at]
@@ -125,10 +139,10 @@ func (s *Server) Apply(specs []Spec, idle time.Duration) {
 			}
 		}
 	}
-	s.encoders = slices.DeleteFunc(slices.Clone(keep), func(e *encoder) bool { return e == nil })
+	s.units = slices.DeleteFunc(slices.Clone(keep), func(u *unit) bool { return u == nil })
 	var closing []*port
 	for n, p := range s.ports {
-		if !slices.ContainsFunc(specs, func(spec Spec) bool { return spec.Port == n }) {
+		if !slices.ContainsFunc(specs, func(spec Spec) bool { return slices.Contains(spec.ports(), n) }) {
 			closing = append(closing, p)
 			delete(s.ports, n)
 		}
@@ -136,11 +150,11 @@ func (s *Server) Apply(specs []Spec, idle time.Duration) {
 	s.mu.Unlock()
 
 	// A new encoder may need the device of one that goes, so wait for it.
-	for _, e := range old {
-		e.cancel()
+	for _, u := range old {
+		u.cancel()
 	}
-	for _, e := range old {
-		e.stop()
+	for _, u := range old {
+		u.stop()
 	}
 	for _, p := range closing {
 		p.stop()
@@ -152,18 +166,24 @@ func (s *Server) Apply(specs []Spec, idle time.Duration) {
 		s.ports = map[int]*port{}
 	}
 	for i, spec := range specs {
-		if s.ports[spec.Port] == nil {
-			p := &port{number: spec.Port}
-			s.ports[spec.Port] = p
-			p.task = start(func(ctx context.Context) { s.serve(ctx, p) })
+		var ports []*port
+		for _, n := range spec.ports() {
+			p := s.ports[n]
+			if p == nil {
+				p = &port{number: n}
+				s.ports[n] = p
+				p.task = start(func(ctx context.Context) { s.serve(ctx, p) })
+			}
+			ports = append(ports, p)
 		}
 		if keep[i] == nil {
-			e := &encoder{server: s, port: s.ports[spec.Port], spec: spec, in: make(chan datagram, 64)}
-			keep[i] = e
-			e.task = start(e.run)
+			u := &unit{server: s, ports: ports, spec: spec, in: make(chan datagram, 64*Channels)}
+			u.resize(1)
+			keep[i] = u
+			u.task = start(u.run)
 		}
 	}
-	s.encoders = keep
+	s.units = keep
 }
 
 // serve opens the port and hands out what comes in, until ctx ends.
@@ -217,13 +237,15 @@ func (s *Server) route(p *port, d datagram) {
 		return
 	}
 	var own *encoder
-	for _, e := range s.encoders {
-		if e.port == p && e.client == d.from {
-			own = e
+	for _, u := range s.units {
+		for _, e := range u.encoders {
+			if e.port() == p && e.client == d.from {
+				own = e
+			}
 		}
 	}
 	e := own
-	if e == nil || !e.ready {
+	if e == nil || !e.unit.ready {
 		// A client whose encoder has failed waits for it, for the settings it
 		// made there. With a reset it starts anew, and may do so elsewhere.
 		if own != nil && !d.reset {
@@ -238,7 +260,7 @@ func (s *Server) route(p *port, d datagram) {
 		if own != nil {
 			own.client = netip.AddrPort{}
 		}
-		s.Log.Printf("%s: client %s", e.spec.Name, addr(d.from))
+		s.Log.Printf("%s: client %s", e.name(), addr(d.from))
 		d.change = true
 		e.client, e.since, e.rate = d.from, d.at, ""
 	}
@@ -249,9 +271,10 @@ func (s *Server) route(p *port, d datagram) {
 	if r := dv3k.RateAsked(d.data); r != "" {
 		e.asked = r
 	}
+	d.channel = e.channel
 	select {
-	case e.in <- d:
-	default: // it is stuck, and will be found so
+	case e.unit.in <- d:
+	default: // the chip is stuck, and will be found so
 	}
 }
 
@@ -260,20 +283,22 @@ func (s *Server) route(p *port, d datagram) {
 // long enough. If there is none, why says so.
 func (s *Server) free(p *port, d datagram) (best *encoder, why string) {
 	working, sameHost := 0, (*encoder)(nil)
-	for _, e := range s.encoders {
-		if e.port != p || !e.ready {
-			continue
-		}
-		working++
-		if !e.client.IsValid() {
-			return e, ""
-		}
-		quiet := d.at.Sub(e.last)
-		if quiet >= s.idle && (best == nil || e.last.Before(best.last)) {
-			best = e
-		}
-		if d.reset && d.from.Addr() == e.client.Addr() && quiet >= takeoverQuiet && (sameHost == nil || e.last.Before(sameHost.last)) {
-			sameHost = e
+	for _, u := range s.units {
+		for _, e := range u.encoders {
+			if e.port() != p || !u.ready {
+				continue
+			}
+			working++
+			if !e.client.IsValid() {
+				return e, ""
+			}
+			quiet := d.at.Sub(e.last)
+			if quiet >= s.idle && (best == nil || e.last.Before(best.last)) {
+				best = e
+			}
+			if d.reset && d.from.Addr() == e.client.Addr() && quiet >= takeoverQuiet && (sameHost == nil || e.last.Before(sameHost.last)) {
+				sameHost = e
+			}
 		}
 	}
 	if best == nil {
@@ -319,6 +344,8 @@ func pause(ctx context.Context, d time.Duration) {
 // Status is how an encoder is doing.
 type Status struct {
 	Name     string `json:"name"`
+	Channel  int    `json:"channel"`  // from 1, of the chip's
+	Channels int    `json:"channels"` // how many the chip has
 	Port     int    `json:"port"`
 	Software bool   `json:"software"`
 	Ready    bool   `json:"ready"`
@@ -341,21 +368,25 @@ func (s *Server) Status() (encoders []Status, dropped int) {
 	defer s.mu.Unlock()
 	encoders = []Status{}
 	now := time.Now()
-	for _, e := range s.encoders {
-		st := Status{
-			Name: e.spec.Name, Port: e.spec.Port, Software: e.spec.Software,
-			Ready: e.ready && e.port.conn != nil, Problem: e.problem, Device: e.device, Chip: e.chip,
-			Rate: e.rate, Refused: e.refused, Encoded: e.encoded, Decoded: e.decoded,
+	for _, u := range s.units {
+		for _, e := range u.encoders {
+			p := e.port()
+			st := Status{
+				Name: u.spec.Name, Channel: e.channel + 1, Channels: len(u.encoders),
+				Port: p.number, Software: u.spec.Software,
+				Ready: u.ready && p.conn != nil, Problem: u.problem, Device: u.device, Chip: u.chip,
+				Rate: e.rate, Refused: e.refused, Encoded: e.encoded, Decoded: e.decoded,
+			}
+			if p.err != "" {
+				st.Problem = p.err
+			}
+			if e.client.IsValid() {
+				quiet := now.Sub(e.last)
+				st.Client, st.InUse = addr(e.client), quiet < s.idle
+				st.Since, st.Quiet = now.Sub(e.since).Milliseconds(), quiet.Milliseconds()
+			}
+			encoders = append(encoders, st)
 		}
-		if e.port.err != "" {
-			st.Problem = e.port.err
-		}
-		if e.client.IsValid() {
-			quiet := now.Sub(e.last)
-			st.Client, st.InUse = addr(e.client), quiet < s.idle
-			st.Since, st.Quiet = now.Sub(e.since).Milliseconds(), quiet.Milliseconds()
-		}
-		encoders = append(encoders, st)
 	}
 	return encoders, s.dropped
 }

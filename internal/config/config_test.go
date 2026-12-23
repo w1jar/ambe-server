@@ -24,7 +24,7 @@ func TestDefault(t *testing.T) {
 func TestSaveAndLoad(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "settings.json")
 	s := Settings{Idle: 3, Encoders: []Encoder{
-		{Name: "A", Type: Stick, Port: 2460, Device: "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DA0123-if00-port0", Baud: 230400},
+		{Name: "A", Type: Stick, Port: 2460, Device: "/dev/serial/by-id/usb-FTDI_FT230X_Basic_UART_DA0123-if00-port0", Baud: 230400, Split: true},
 		{Name: "B", Type: Software, Port: 2461},
 	}}
 	if err := s.Save(path); err != nil {
@@ -51,6 +51,7 @@ func TestCheck(t *testing.T) {
 		"cannot be show": func(s *Settings) { s.Encoders[0].Name = "a\nb" },
 		"are called":     func(s *Settings) { s.Encoders[1].Name = s.Encoders[0].Name },
 		"UDP port":       func(s *Settings) { s.Encoders[0].Port = 80 },
+		"beyond 65535":   func(s *Settings) { s.Encoders[0].Port, s.Encoders[0].Split = 65534, true },
 		"baud":           func(s *Settings) { s.Encoders[0].Baud = 9600 },
 		"unknown type":   func(s *Settings) { s.Encoders[0].Type = "" },
 		"same serial":    func(s *Settings) { s.Encoders[1].Device = s.Encoders[0].Device },

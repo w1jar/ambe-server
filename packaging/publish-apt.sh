@@ -376,7 +376,7 @@ read -r -d '' page <<'EOH' || true
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>ambe-server - AMBE vocoders on the network</title>
-<meta name="description" content="Install ambe-server, which puts AMBE-3000 vocoder sticks (ThumbDV, DV3000U) or a software vocoder on the network over UDP, from the signed apt repository.">
+<meta name="description" content="Install ambe-server, which puts AMBE vocoder sticks (ThumbDV, DV3000U, DVstick 33) or a software vocoder on the network over UDP, from the signed apt repository.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230ea5e9'/%3E%3Cpath d='M8 22a11 11 0 0 1 16 0M11.5 18.5a6 6 0 0 1 9 0' stroke='%23fff' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='23' r='2' fill='%23fff'/%3E%3C/svg%3E">
 <style>
 :root{--bg:#f3f5f8;--surface:#fff;--surface-2:#e9edf2;--line:#cfd6df;--fg:#0f172a;--muted:#566274;--accent:#0369a1;--accent-fg:#fff;--ok:#15803d;--warn:#a16207;--danger:#b91c1c;
@@ -437,7 +437,7 @@ footer{padding:8px 0 40px;font-size:13px;color:var(--muted)}
 <main class="wrap" id="top">
 <section class="hero">
 <h1>AMBE vocoders, on the network</h1>
-<p class="lead">ambe-server works as an ordinary AMBEserver for AMBE-3000 sticks (ThumbDV, DV3000U): programs on other computers code and decode digital voice with them over UDP. It can use a software vocoder in place of a stick, run several of both at once, and is set up in the web browser.</p>
+<p class="lead">ambe-server works as an ordinary AMBEserver for AMBE sticks (ThumbDV, DV3000U, DVstick 33): programs on other computers code and decode digital voice with them over UDP. It can use a software vocoder in place of a stick, run several of both at once, and is set up in the web browser.</p>
 <ul class="badges">
 <li class="badge">Latest release <b>@STABLE@</b></li>
 <li class="badge">Latest beta <b>@BETA@</b>@BETA_NOTE@</li>

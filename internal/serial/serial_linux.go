@@ -13,10 +13,11 @@ import (
 const asyncLowLatency = 1 << 13
 
 // Open opens the port at path at baud bits per second: 8 data bits, no
-// parity, one stop bit, no flow control. The port is taken for this process
+// parity, one stop bit. With flow, the device can hold the data back (RTS and
+// CTS); a device without those lines must not have it. The port is taken for this process
 // alone, and what was waiting in its buffers is dropped. Read, Write, the
 // deadlines and Close may be used from different goroutines.
-func Open(path string, baud int) (*os.File, error) {
+func Open(path string, baud int, flow bool) (*os.File, error) {
 	if baud <= 0 {
 		return nil, fmt.Errorf("open %s: bad speed %d", path, baud)
 	}
@@ -29,7 +30,7 @@ func Open(path string, baud int) (*os.File, error) {
 	raw, err := f.SyscallConn()
 	if err == nil {
 		var setErr error
-		err = raw.Control(func(fd uintptr) { setErr = configure(int(fd), uint32(baud)) })
+		err = raw.Control(func(fd uintptr) { setErr = configure(int(fd), uint32(baud), flow) })
 		if err == nil {
 			err = setErr
 		}
@@ -41,7 +42,7 @@ func Open(path string, baud int) (*os.File, error) {
 	return f, nil
 }
 
-func configure(fd int, baud uint32) error {
+func configure(fd int, baud uint32, flow bool) error {
 	t, err := unix.IoctlGetTermios(fd, unix.TCGETS2)
 	if err != nil {
 		return err // not a serial port
@@ -55,6 +56,9 @@ func configure(fd int, baud uint32) error {
 		Cflag:  unix.CS8 | unix.CREAD | unix.CLOCAL | unix.BOTHER,
 		Ispeed: baud,
 		Ospeed: baud,
+	}
+	if flow {
+		t.Cflag |= unix.CRTSCTS
 	}
 	t.Cc[unix.VMIN] = 1
 	if err := unix.IoctlSetTermios(fd, unix.TCSETS2, t); err != nil {

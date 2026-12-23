@@ -94,8 +94,8 @@ func TestControl(t *testing.T) {
 	r := start(t)
 	r.want(append([]byte{dv3k.FieldProductID}, Product+"\x00"...), dv3k.New(dv3k.Control, dv3k.FieldProductID))
 	// Several fields at once, as DVSI's own programs send them.
-	r.want([]byte{fieldChannel0, 0, dv3k.FieldRateT, 0, fieldInit, 0},
-		dv3k.New(dv3k.Control, fieldChannel0, dv3k.FieldRateT, 33, fieldInit, 3))
+	r.want([]byte{dv3k.FieldChannel0, 0, dv3k.FieldRateT, 0, dv3k.FieldInit, 0},
+		dv3k.New(dv3k.Control, dv3k.FieldChannel0, dv3k.FieldRateT, 33, dv3k.FieldInit, 3))
 	r.want([]byte{0x77, 1}, dv3k.New(dv3k.Control, 0x77, 1, 2, 3))
 	// After a reset, parity is on until it is turned off.
 	if a := r.ask(dv3k.New(dv3k.Control, dv3k.FieldReset)); !bytes.Equal(a, dv3k.NewParity(dv3k.Control, dv3k.FieldReady)) {
@@ -128,7 +128,7 @@ func TestVoice(t *testing.T) {
 			t.Errorf("%s: decoded % x", c.name, a)
 		}
 		// The same with 4 bits for each.
-		soft := []byte{fieldSoftBits, c.data[1]}
+		soft := []byte{dv3k.FieldSoftBits, c.data[1]}
 		for i := range int(c.data[1]) {
 			n := byte(3)
 			if c.data[2+i/8]>>(7-i%8)&1 != 0 {
@@ -150,7 +150,7 @@ func TestVoice(t *testing.T) {
 func TestOddFrames(t *testing.T) {
 	r := start(t)
 	for name, fields := range map[string][]byte{
-		"no data":              {fieldCMode, 0, 4},
+		"no data":              {dv3k.FieldCMode, 0, 4},
 		"another rate's frame": append([]byte{1, 49}, make([]byte, 7)...),
 		"noise":                append([]byte{1, 72}, 0x12, 0x9A, 0x55, 0xE1, 0x07, 0x3C, 0xF0, 0x81, 0x6E),
 	} {
@@ -161,7 +161,7 @@ func TestOddFrames(t *testing.T) {
 		}
 	}
 	v := ambe2.Protect(voice)
-	if a := r.ask(dv3k.New(dv3k.Channel, append(append([]byte{fieldChannel0, 1, 72}, v[:]...), fieldSamples, 164)...)); len(a) != 4+2+328 {
+	if a := r.ask(dv3k.New(dv3k.Channel, append(append([]byte{dv3k.FieldChannel0, 1, 72}, v[:]...), dv3k.FieldSamples, 164)...)); len(a) != 4+2+328 {
 		t.Errorf("164 samples: % x", a)
 	}
 }
@@ -190,12 +190,12 @@ func TestParity(t *testing.T) {
 	if _, err := r.c.Write(bad); err != nil {
 		t.Fatal(err)
 	}
-	r.want([]byte{fieldInit, 0}, dv3k.New(dv3k.Control, fieldInit, 1)) // and no answer to the bad one
+	r.want([]byte{dv3k.FieldInit, 0}, dv3k.New(dv3k.Control, dv3k.FieldInit, 1)) // and no answer to the bad one
 }
 
 func TestGain(t *testing.T) {
 	r := start(t)
-	r.want([]byte{fieldGain, 0}, dv3k.New(dv3k.Control, fieldGain, 20, 0xEC)) // +20 dB, -20 dB
+	r.want([]byte{dv3k.FieldGain, 0}, dv3k.New(dv3k.Control, dv3k.FieldGain, 20, 0xEC)) // +20 dB, -20 dB
 	a := r.ask(speech(1, 2, 3))
 	want := ambe2.Protect(ambe2.Frame{10, 20, 30})
 	if !bytes.Equal(a[6:], want[:]) {
@@ -237,7 +237,7 @@ func FuzzPackets(f *testing.F) {
 	f.Add(speech(1))
 	f.Add(dv3k.New(dv3k.Control, dv3k.FieldRateT))
 	f.Add(dv3k.New(dv3k.Channel, 1, 255, 1))
-	f.Add(dv3k.New(dv3k.Channel, fieldSoftBits, 72, 1))
+	f.Add(dv3k.New(dv3k.Channel, dv3k.FieldSoftBits, 72, 1))
 	c := &Chip{vocoder: &vocoder{}}
 	f.Fuzz(func(t *testing.T, b []byte) {
 		if len(b) < 5 || !dv3k.Whole(b) {

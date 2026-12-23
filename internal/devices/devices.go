@@ -16,8 +16,12 @@ import (
 // Auto stands for the first stick that no other encoder uses.
 const Auto = "auto"
 
-// Speeds are the ones that sticks have, the usual one first.
-var Speeds = []int{460800, 230400}
+// Speeds are the ones that sticks have, the usual one first. The last is that
+// of sticks with three channels.
+var Speeds = []int{460800, 230400, withFlow}
+
+// withFlow is the speed at which sticks use flow control.
+const withFlow = 921600
 
 var (
 	errNoStick = errors.New("no AMBE stick found that is free; plug one in, or choose its port in the settings")
@@ -93,7 +97,7 @@ func (f *Finder) Open(path string, baud int, reserved []string) (io.ReadWriteClo
 	if err != nil {
 		return nil, err
 	}
-	file, err := serial.Open(real, baud)
+	file, err := serial.Open(real, baud, baud == withFlow)
 	if err != nil {
 		f.release(real)
 		return nil, err

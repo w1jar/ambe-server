@@ -28,17 +28,48 @@ const (
 	Speech  = 0x02 // samples
 )
 
-// IDs of the control fields the server uses.
+// IDs of the control fields.
 const (
+	FieldECMode     = 0x05
+	FieldDCMode     = 0x06
 	FieldRateT      = 0x09 // a rate by its number in the chip's table
 	FieldRateP      = 0x0A // a rate by its parameters
-	FieldParity     = 0x2F
+	FieldInit       = 0x0B // forget the voice heard so far
+	FieldLowPower   = 0x10
+	FieldChannelFmt = 0x15
+	FieldSpeechFmt  = 0x16
+	FieldCodecStart = 0x2A
+	FieldCodecStop  = 0x2B
+	FieldParity     = 0x2F // in packets of all types
 	FieldProductID  = 0x30
 	FieldVersion    = 0x31
+	FieldCompand    = 0x32
 	FieldReset      = 0x33
 	FieldSoftReset  = 0x34 // reset with a configuration in place of the pins
+	FieldHalt       = 0x35
+	FieldGetCfg     = 0x36
+	FieldReadCfg    = 0x37
 	FieldReady      = 0x39 // the chip's answer to a reset
 	FieldParityMode = 0x3F
+	FieldDiscard    = 0x48
+	FieldDelayNUS   = 0x49
+	FieldDelayNNS   = 0x4A
+	FieldGain       = 0x4B
+
+	// FieldChannel0 comes first in a packet of any type and says that the
+	// rest is for the chip's channel 0. The IDs after it are for the other
+	// channels of a chip that has more.
+	FieldChannel0 = 0x40
+)
+
+// IDs of the fields of coded voice and of samples.
+const (
+	FieldSpeechData  = 0x00
+	FieldChannelData = 0x01
+	FieldCMode       = 0x02
+	FieldSamples     = 0x03
+	FieldTone        = 0x08
+	FieldSoftBits    = 0x17 // channel data with 4 bits for each
 )
 
 // New builds a packet without a parity field.
@@ -77,6 +108,19 @@ func size(b []byte) (n int, ok bool) {
 		return 0, false
 	}
 	return headerLen + fields, true
+}
+
+// Split cuts b, for which Whole is true, into its packets.
+func Split(b []byte) (out [][]byte) {
+	for len(b) > 0 {
+		n, ok := size(b)
+		if !ok || n == 0 || n > len(b) {
+			return out
+		}
+		out = append(out, b[:n])
+		b = b[n:]
+	}
+	return out
 }
 
 // Whole reports whether b is one or more whole packets and nothing else.

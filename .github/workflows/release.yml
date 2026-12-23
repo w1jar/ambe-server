@@ -1,0 +1,145 @@
+name: Release
+
+# Tag vX.Y.Z -> build the arm64, amd64 and armhf (32-bit, ARMv6) debs, then publish them to the BETA suite of the
+# apt repository (the gh-pages branch of this repository, served by GitHub
+# Pages at ${APT_URL}; created by the first release if it does not exist), update
+# latest-beta.json and attach the debs to a GitHub pre-release. Nothing is
+# published to stable here. A version becomes a release only through the
+# "Promote" workflow (.github/workflows/promote.yml), which moves these same
+# debs to the stable suite without rebuilding, updates latest.json and marks the
+# GitHub release as the latest full release. "apt-remove.yml" deletes unwanted
+# versions from the beta suite (dry run by default).
+#
+# Tags on release/* branches (backports, e.g. v1.0.1) run this same workflow and
+# follow the same rule: they build into beta (where they are older than the
+# current version, so beta nodes are not offered them) and need a Promote to
+# reach stable. One rule for every tag; the tag never decides the suite.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  # Public apt repository (gh-pages branch of this repository, served by GitHub
+  # Pages): keep in sync with APT_OWNER / APT_REPO / APT_URL in the Makefile.
+  APT_OWNER: w1jar
+  APT_REPO: ambe-server
+  APT_URL: https://w1jar.github.io/ambe-server
+
+# "build" makes the debs and "publish" puts them out. The unit tests do not
+# run here or in CI: they run before each push; CI runs gofmt and go vet on every
+# push.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          filter: blob:none # history without file contents: the gh-pages history holds every deb ever published (GBs)
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      # Restore (never save) the Go cache CI saved for this commit on main, or the newest one: without it everything compiles from scratch (minutes). A cache saved from a tag run could only be read by that tag, so saving would be wasted time.
+      - name: Go build and module cache (restore only)
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-build-${{ runner.os }}-
+            go-${{ runner.os }}-
+      - name: Build debs
+        run: make debs
+      - name: Check that all three debs were built
+        run: |
+          for a in arm64 amd64 armhf; do
+            n=$(ls dist/ambe-server_*_"$a".deb 2>/dev/null | wc -l)
+            [ "$n" -eq 1 ] || { echo "::error::expected exactly one $a deb in dist/, found $n"; exit 1; }
+            [ "$(dpkg-deb -f dist/ambe-server_*_"$a".deb Architecture)" = "$a" ] || { echo "::error::the $a deb has the wrong Architecture"; exit 1; }
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: debs
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # GitHub release, and the push to the gh-pages branch (apt repository)
+    concurrency:
+      group: publish-apt
+      cancel-in-progress: false
+    steps:
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y apt-utils
+      - uses: actions/checkout@v5
+        with:
+          path: code
+          fetch-depth: 0
+          filter: blob:none # history without file contents: the gh-pages history holds every deb ever published (GBs)
+      - name: Make sure the tag annotation is available
+        run: git -C code fetch --force --tags
+      - uses: actions/download-artifact@v7
+        with:
+          name: debs
+          path: debs
+      - name: Check out the apt repository (gh-pages branch)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: code/packaging/apt-checkout.sh --create apt-repo
+      - name: Import signing key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --import
+          gpg --list-secret-keys --keyid-format long
+      - name: Update the apt repository
+        env:
+          TAG: ${{ github.ref_name }}
+          CODE_DIR: ${{ github.workspace }}/code
+        run: code/packaging/publish-apt.sh debs apt-repo
+      - name: Commit and push
+        working-directory: apt-repo
+        run: |
+          git config user.name "ambe-server-release"
+          git config user.email "noreply@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "nothing to publish"
+          else
+            git commit -m "ambe-server ${GITHUB_REF_NAME}"
+            git push origin HEAD:gh-pages
+          fi
+      - name: GitHub pre-release with the debs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          # notes: this version's CHANGELOG section
+          v=${GITHUB_REF_NAME#v}
+          awk -v v="$v" '
+            /^## / { if (on) exit; line=$0; gsub(/[\[\]]/, "", line); split(line, p, " "); if (p[2] == v) { on=1; next } }
+            on { print }' code/CHANGELOG.md >notes.md
+          [ -s notes.md ] || echo "Release $v" >notes.md
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            # created by hand in the web UI: attach the packages, keep it a pre-release,
+            # and fill in the CHANGELOG notes unless notes were written by hand
+            gh release upload "$GITHUB_REF_NAME" debs/*.deb --clobber
+            gh release edit "$GITHUB_REF_NAME" --prerelease
+            if [ -z "$(gh release view "$GITHUB_REF_NAME" --json body --jq '.body | gsub("\\s"; "")')" ]; then
+              gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" debs/*.deb --verify-tag --prerelease \
+              --title "$GITHUB_REF_NAME" --notes-file notes.md
+          fi

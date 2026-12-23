@@ -1,0 +1,26 @@
+[Unit]
+Description=AMBE-3000 vocoder on the network
+Documentation=https://github.com/w1jar/ambe-server
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/default/ambe-server
+ExecStart=/usr/bin/ambe-server -device ${DEVICE} -baud ${BAUD} -listen ${LISTEN} -idle ${IDLE}
+Restart=on-failure
+RestartSec=5
+DynamicUser=yes
+SupplementaryGroups=dialout
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

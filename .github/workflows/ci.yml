@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    # try/** : experiment branches. The debs of the run are a test build to install
+    # by hand (download from the run page); nothing is published here.
+    branches: [main, 'release/**', 'try/**']
+    # Text-only changes need no build (release notes are read at tag time).
+    paths-ignore: ['**.md', 'docs/**', '.github/ISSUE_TEMPLATE/**']
+  pull_request:
+    branches: [main, 'release/**']
+    paths-ignore: ['**.md', 'docs/**', '.github/ISSUE_TEMPLATE/**']
+  # Manual start (Actions > CI > Run workflow, on a branch) for when GitHub misses
+  # a push. It runs the same jobs as a push to that branch and publishes nothing.
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the older run; every main run completes.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  actions: read # ci-already-tested.sh reads earlier CI runs
+
+# One job, "build": quick checks (gofmt, go vet) and the debs. The unit
+# tests do not run in CI: they run before each push.
+jobs:
+  build:
+    # Own branches are covered by their push run; pull_request only for forks.
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # full history (and tags), for the package version
+          filter: blob:none # history without file contents: the gh-pages history holds every deb ever published (GBs)
+      # A merge into main or a release line whose files CI already passed on the
+      # merged branch runs nothing more (see the script); the job still passes.
+      - name: Already tested?
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/ci-already-tested.sh
+      - uses: actions/setup-go@v6
+        if: steps.tested.outputs.same != 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The key changes every commit so each run saves a fresh cache and the next restores the newest (setup-go's own cache is keyed on go.sum only and goes stale).
+      - name: Go build and module cache
+        if: steps.tested.outputs.same != 'true'
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-build-${{ runner.os }}-${{ hashFiles('go.sum') }}-${{ github.sha }}
+          restore-keys: |
+            go-build-${{ runner.os }}-${{ hashFiles('go.sum') }}-
+            go-build-${{ runner.os }}-
+            go-${{ runner.os }}-
+      - name: gofmt
+        if: steps.tested.outputs.same != 'true'
+        run: test -z "$(gofmt -l .)"
+      - name: go vet
+        if: steps.tested.outputs.same != 'true'
+        run: go vet ./...
+      - name: Build debs (arm64, amd64, armhf; nothing is published)
+        if: steps.tested.outputs.same != 'true'
+        run: make debs
+      - name: Package contents
+        if: steps.tested.outputs.same != 'true'
+        run: |
+          for f in dist/*.deb; do dpkg-deb -I "$f" | head -12; dpkg-deb -c "$f"; done
+          for f in dist/*.deb; do
+            for p in usr/bin/ambe-server lib/systemd/system/ambe-server.service etc/default/ambe-server; do
+              dpkg-deb -c "$f" | grep -q "\./$p\$" || { echo "::error::$f lacks $p"; exit 1; }
+            done
+          done
+      - name: Artifact name
+        if: steps.tested.outputs.same != 'true'
+        id: art
+        run: echo "name=debs-${GITHUB_REF_NAME//\//-}-$(make -s print-version)" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v6
+        if: steps.tested.outputs.same != 'true'
+        with:
+          name: ${{ steps.art.outputs.name }}
+          path: dist/*.deb
+          retention-days: 7

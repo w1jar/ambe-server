@@ -1,0 +1,15 @@
+# Settings of ambe-server. After a change: sudo systemctl restart ambe-server
+
+# Serial port of the AMBE-3000 stick. A name under /dev/serial/by-id/ stays
+# the same whichever USB port the stick is in.
+DEVICE=/dev/ttyUSB0
+
+# Speed of the port: 460800 for the ThumbDV, 230400 for some other sticks.
+BAUD=460800
+
+# UDP address and port to listen on. ":2460" is every address of this
+# computer, "127.0.0.1:2460" only programs on it. There is no password.
+LISTEN=:2460
+
+# How long a client must be quiet before another one gets the chip.
+IDLE=10s

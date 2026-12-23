@@ -1,0 +1,47 @@
+# nfpm package definition (https://nfpm.goreleaser.com). Driven by `make deb`,
+# which exports VERSION and ARCH and replaces @BUILD_DIR@ in contents.
+name: ambe-server
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+section: hamradio
+priority: optional
+maintainer: ambe-server <noreply@users.noreply.github.com>
+homepage: https://w1jar.github.io/ambe-server/
+description: |
+  AMBE-3000 vocoder on the network.
+  Puts a DVSI AMBE-3000 vocoder chip on a USB stick or serial board (ThumbDV,
+  DV3000U) on the network over UDP, for programs that code and decode digital
+  voice with an AMBEserver.
+
+depends:
+  - systemd
+
+contents:
+  - src: "@BUILD_DIR@/ambe-server"
+    dst: /usr/bin/ambe-server
+    file_info:
+      mode: 0755
+  - src: packaging/ambe-server.default
+    dst: /etc/default/ambe-server
+    type: config|noreplace
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/ambe-server.service
+    dst: /lib/systemd/system/ambe-server.service
+    file_info:
+      mode: 0644
+  - src: packaging/copyright
+    dst: /usr/share/doc/ambe-server/copyright
+    file_info:
+      mode: 0644
+  - src: packaging/THIRD-PARTY-NOTICES
+    dst: /usr/share/doc/ambe-server/THIRD-PARTY-NOTICES
+    file_info:
+      mode: 0644
+
+scripts:
+  postinstall: packaging/scripts/postinst.sh
+  preremove: packaging/scripts/prerm.sh
+  postremove: packaging/scripts/postrm.sh

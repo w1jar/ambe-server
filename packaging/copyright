@@ -1,0 +1,10 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ambe-server
+Source: https://github.com/w1jar/ambe-server
+
+Files: *
+Copyright: 2026 the ambe-server authors
+License: GPL-3
+ On Debian systems the full text of the GNU General Public License version 3
+ is in /usr/share/common-licenses/GPL-3. The licenses of the code built into
+ the program are in THIRD-PARTY-NOTICES next to this file.

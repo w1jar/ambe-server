@@ -74,8 +74,9 @@ jobs:
         run: |
           for f in dist/*.deb; do dpkg-deb -I "$f" | head -12; dpkg-deb -c "$f"; done
           for f in dist/*.deb; do
-            for p in usr/bin/ambe-server lib/systemd/system/ambe-server.service etc/default/ambe-server; do
-              dpkg-deb -c "$f" | grep -q "\./$p\$" || { echo "::error::$f lacks $p"; exit 1; }
+            files=$(dpkg-deb -c "$f")
+            for p in usr/bin/ambe-server lib/systemd/system/ambe-server.service lib/systemd/system/ambe-server-vocoder.socket lib/systemd/system/ambe-server-vocoder@.service lib/systemd/system/ambe-server-install.path lib/systemd/system/ambe-server-install.service usr/lib/ambe-server/install-vocoder usr/share/ambe-server/dvswitch-keyring.gpg etc/default/ambe-server; do
+              grep -q "\./$p\$" <<<"$files" || { echo "::error::$f lacks $p"; exit 1; }
             done
           done
       - name: Artifact name

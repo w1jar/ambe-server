@@ -375,8 +375,8 @@ read -r -d '' page <<'EOH' || true
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>ambe-server - an AMBE-3000 vocoder on the network</title>
-<meta name="description" content="Install ambe-server, which puts an AMBE-3000 vocoder stick (ThumbDV, DV3000U) on the network over UDP, from the signed apt repository.">
+<title>ambe-server - AMBE vocoders on the network</title>
+<meta name="description" content="Install ambe-server, which puts AMBE-3000 vocoder sticks (ThumbDV, DV3000U) or a software vocoder on the network over UDP, from the signed apt repository.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230ea5e9'/%3E%3Cpath d='M8 22a11 11 0 0 1 16 0M11.5 18.5a6 6 0 0 1 9 0' stroke='%23fff' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='23' r='2' fill='%23fff'/%3E%3C/svg%3E">
 <style>
 :root{--bg:#f3f5f8;--surface:#fff;--surface-2:#e9edf2;--line:#cfd6df;--fg:#0f172a;--muted:#566274;--accent:#0369a1;--accent-fg:#fff;--ok:#15803d;--warn:#a16207;--danger:#b91c1c;
@@ -436,8 +436,8 @@ footer{padding:8px 0 40px;font-size:13px;color:var(--muted)}
 </div></header>
 <main class="wrap" id="top">
 <section class="hero">
-<h1>Your AMBE-3000 stick, on the network</h1>
-<p class="lead">ambe-server puts a DVSI AMBE-3000 vocoder chip on a USB stick or serial board (ThumbDV, DV3000U) on the network over UDP, so that a program on another computer can code and decode digital voice with it. It speaks the same protocol as other AMBEserver programs.</p>
+<h1>AMBE vocoders, on the network</h1>
+<p class="lead">ambe-server works as an ordinary AMBEserver for AMBE-3000 sticks (ThumbDV, DV3000U): programs on other computers code and decode digital voice with them over UDP. It can use a software vocoder in place of a stick, run several of both at once, and is set up in the web browser.</p>
 <ul class="badges">
 <li class="badge">Latest release <b>@STABLE@</b></li>
 <li class="badge">Latest beta <b>@BETA@</b>@BETA_NOTE@</li>
@@ -447,23 +447,20 @@ footer{padding:8px 0 40px;font-size:13px;color:var(--muted)}
 
 <section class="card" aria-labelledby="h-quick">
 <h2 id="h-quick">Install</h2>
-<p>Run this on the computer the stick is plugged into:</p>
+<p>Run this on the computer that is to be the server:</p>
 <div class="cmd"><pre tabindex="0"><code id="cmd-default">curl -fsSL @APT_URL@/install.sh | sudo sh</code></pre><button type="button" class="copy" data-copy="cmd-default" aria-label="Copy command" title="Copy" hidden><svg class="i-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="i-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
 <p>It adds the signed apt repository, installs the package and starts the service. Running it again updates the package.</p>
 </section>
 
 <section class="card" aria-labelledby="h-setup">
 <h2 id="h-setup">Set it up</h2>
-<p>The server looks for the stick at <code>/dev/ttyUSB0</code> and listens on UDP port 2460. If the stick is somewhere else, find its name, which stays the same whichever port it is in:</p>
-<div class="cmd"><pre tabindex="0"><code id="cmd-find">ls -l /dev/serial/by-id/</code></pre><button type="button" class="copy" data-copy="cmd-find" aria-label="Copy command" title="Copy" hidden><svg class="i-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="i-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
-<p>Then change the settings and restart the service:</p>
-<div class="cmd"><pre tabindex="0"><code id="cmd-edit">sudo nano /etc/default/ambe-server
-sudo systemctl restart ambe-server</code></pre><button type="button" class="copy" data-copy="cmd-edit" aria-label="Copy command" title="Copy" hidden><svg class="i-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="i-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
-<p>A stick that does not answer at 460800 baud may be one that runs at 230400: change <code>BAUD</code>.</p>
-<p>See that it works. The log names the chip once it answers:</p>
+<p>Plug the stick in: the server finds it and listens on UDP port 2460. In the program that needs the vocoder, enter this computer's address and that port.</p>
+<p>The control panel shows what the server is doing and has the settings. Open it in a browser at this computer's address, port 2460:</p>
+<p><code>http://192.168.1.50:2460</code> <span class="muted">(with your own address)</span></p>
+<p>No stick? Install the software vocoder in the panel, and change the type of the encoder. It works for DMR, YSF and NXDN, on arm64 and amd64. D-Star needs a stick.</p>
+<p>The log is in the panel, and here:</p>
 <div class="cmd"><pre tabindex="0"><code id="cmd-log">journalctl -u ambe-server -n 20</code></pre><button type="button" class="copy" data-copy="cmd-log" aria-label="Copy command" title="Copy" hidden><svg class="i-copy" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg><svg class="i-check" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></button></div>
-<p>In the program that needs the vocoder, enter this computer's address and port <code>2460</code>.</p>
-<p class="note warn">There is no password: anyone who can reach the port can use the chip. Keep it inside your own network and do not forward the port on your router.</p>
+<p class="note warn">There is no password: anyone who can reach the server can use it and change its settings. Keep it inside your own network and do not forward its ports on your router.</p>
 </section>
 
 <section class="card" aria-labelledby="h-later">

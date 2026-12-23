@@ -1,0 +1,9 @@
+[Unit]
+Description=Installation of the software vocoder of ambe-server
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/ambe-server/install-vocoder
+RuntimeDirectory=ambe-server-install
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=30min

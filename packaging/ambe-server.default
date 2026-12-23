@@ -1,15 +1,15 @@
-# Settings of ambe-server. After a change: sudo systemctl restart ambe-server
+# Settings of ambe-server that are not in its control panel.
+# After a change: sudo systemctl restart ambe-server
 
-# Serial port of the AMBE-3000 stick. A name under /dev/serial/by-id/ stays
-# the same whichever USB port the stick is in.
-DEVICE=/dev/ttyUSB0
+# TCP address of the control panel. ":2460" is every address of this computer,
+# "127.0.0.1:2460" only a browser on it. Leave it empty to have no panel.
+# The panel has no password.
+PANEL=:2460
 
-# Speed of the port: 460800 for the ThumbDV, 230400 for some other sticks.
-BAUD=460800
+# The panel opens by address and by names of a local network. Other names,
+# separated by commas, go here.
+PANEL_HOSTS=
 
-# UDP address and port to listen on. ":2460" is every address of this
-# computer, "127.0.0.1:2460" only programs on it. There is no password.
-LISTEN=:2460
-
-# How long a client must be quiet before another one gets the chip.
-IDLE=10s
+# IP address the encoders listen on. Nothing is every address of this
+# computer, 127.0.0.1 lets in only programs on it.
+BIND=

@@ -1,0 +1,26 @@
+# One software vocoder. md380-emu listens on every address, so it gets a
+# network of its own with nothing in it. Where that is not possible, in some
+# containers, IPAddressDeny keeps others out if it can.
+[Unit]
+Description=Software vocoder of ambe-server
+CollectMode=inactive-or-failed
+
+[Service]
+ExecStart=/usr/bin/ambe-server vocoder
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+DynamicUser=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+PrivateDevices=yes
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+SystemCallArchitectures=native

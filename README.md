@@ -1,12 +1,16 @@
 # ambe-server
 
-Puts a DVSI AMBE-3000 vocoder chip on a USB stick or serial board (ThumbDV, DV3000U) on the network over UDP, so that a program on another computer can code and decode digital voice with it. It speaks the protocol of other AMBEserver programs: one UDP datagram carries the chip's own packets, and each answer comes back in a datagram of its own.
+Codes and decodes digital voice for programs on your network. It works as an ordinary AMBEserver: it puts a DVSI AMBE-3000 vocoder chip on a USB stick or serial board (ThumbDV, DV3000U) on the network over UDP, one datagram for each of the chip's own packets.
+
+Beyond that, it has:
+
+- **a control panel** in the web browser, with the settings and what every encoder is doing,
+- **a software vocoder** for DMR, YSF and NXDN, installed with one click, for when there is no stick,
+- **several encoders at once**, sticks and software vocoders in any mix, on one UDP port or on several.
 
 It is a single program written in Go, with a systemd service, for Debian 12 and 13 and Raspberry Pi OS (arm64, amd64, armhf).
 
 ## Install
-
-On the computer the stick is plugged into:
 
 ```bash
 curl -fsSL https://w1jar.github.io/ambe-server/install.sh | sudo sh
@@ -14,30 +18,50 @@ curl -fsSL https://w1jar.github.io/ambe-server/install.sh | sudo sh
 
 More, including a setup without the script, is on the [install page](https://w1jar.github.io/ambe-server/).
 
-## Settings
+## Use
 
-They are in `/etc/default/ambe-server`. After a change, run `sudo systemctl restart ambe-server`.
+Plug the stick in. The server finds it, and listens on UDP port 2460. In the program that needs the vocoder, enter the address of this computer and that port.
+
+The control panel is at `http://<address of this computer>:2460`.
+
+**There is no password**, neither for the panel nor for the encoders. Anyone who can reach them can use them and change the settings. Keep the server inside your own network.
+
+### Encoders
+
+An encoder is one stick or one software vocoder, and serves one client at a time. Add as many as you need in the panel, up to 16.
+
+- Encoders with the **same UDP port** share its clients: each new client gets the first encoder that is free, in the order of the list.
+- An encoder with **a port of its own** is chosen by the port, for example a stick for D-Star next to software vocoders for DMR.
+- When all are taken, others wait until a client has been quiet for the time in the settings (10 seconds). A client that restarts gets its encoder back at once if it begins with a reset, as nodespot does.
+
+"Find the stick" uses the first free USB stick that looks like an AMBE stick. Choose the serial port yourself for a board on other ports, or to tell two sticks apart. Sticks run at 460800 or 230400 baud; the server finds out which.
+
+### Software vocoder
+
+The panel installs [md380-emu](http://dvswitch.org/), from the package repository of DVSwitch, on arm64 and amd64. Each software vocoder is a process of its own that cannot be reached from the network.
+
+It works at the rate of DMR, YSF and NXDN, with and without error correction. It cannot do D-Star. A client that asks for that is told no, and the panel shows it.
+
+### Settings outside the panel
+
+These are in `/etc/default/ambe-server`. After a change, run `sudo systemctl restart ambe-server`.
 
 | Setting | Option | Default | Meaning |
 | --- | --- | --- | --- |
-| `DEVICE` | `-device` | `/dev/ttyUSB0` | Serial port of the stick. A name under `/dev/serial/by-id/` stays the same whichever USB port it is in. |
-| `BAUD` | `-baud` | `460800` | Speed of the port. Some sticks run at 230400. |
-| `LISTEN` | `-listen` | `:2460` | UDP address and port. `127.0.0.1:2460` lets in only programs on the same computer. |
-| `IDLE` | `-idle` | `10s` | How long a client must be quiet before another one gets the chip. |
+| `PANEL` | `-panel` | `:2460` | TCP address of the control panel. `127.0.0.1:2460` lets in only a browser on the same computer; empty turns the panel off. |
+| `PANEL_HOSTS` | `-panel-hosts` | | Names to open the panel by, separated by commas. Addresses and names of a local network (`name`, `name.local`, `name.lan`) always work. |
+| `BIND` | `-bind` | | IP address the encoders listen on. Empty is all of them. |
 
-The log (`journalctl -u ambe-server`) names the chip once it answers, and says who uses it.
-
-**There is no password.** Anyone who can reach the port can use the chip. Keep it inside your own network.
+The settings of the panel are in `/var/lib/ambe-server/settings.json`. The log is in the panel and in `journalctl -u ambe-server`.
 
 ## Good to know
 
-- **One client at a time.** The chip has one encoder and one decoder. Packets from others are ignored until the client has been quiet for `IDLE`. A client that restarts gets the chip back at once if it begins with a reset, as nodespot does.
 - **A new client finds the chip just reset**, with parity fields off, and has to set its rate. So does a client that comes back after somebody else used the chip, or after the stick was unplugged. Audio that is only noise is the sign of a client that did not set the rate again: restart it.
-- **The stick may come and go.** The server opens it again when it is back, and resets a chip that has stopped answering.
+- **Sticks may come and go.** The server opens a stick again when it is back, and resets a chip that has stopped answering.
 
 ## Build
 
-Go 1.24 or later.
+Go 1.25 or later.
 
 ```bash
 make build
@@ -49,6 +73,8 @@ make test
 
 `make debs` builds the packages for all three architectures into `dist/`.
 
+`bin/ambe-server` also runs without the package, with its settings in `ambe-server.json` in the current directory. The panel then cannot install the software vocoder, but uses one in `/opt/md380-emu` (option `-md380`). Run that way, md380-emu can be reached from the network, on a random UDP port.
+
 ## License
 
-[GPL-3.0](LICENSE). You need your own AMBE-3000 chip; this program contains no vocoder.
+[GPL-3.0](LICENSE). This program contains no vocoder: it uses your AMBE-3000 chip, or md380-emu, which comes from DVSwitch and not from here.

@@ -1,15 +1,17 @@
 [Unit]
-Description=AMBE-3000 vocoder on the network
+Description=AMBE vocoder on the network
 Documentation=https://github.com/w1jar/ambe-server
-Wants=network-online.target
-After=network-online.target
+Wants=network-online.target ambe-server-vocoder.socket ambe-server-install.path
+After=network-online.target ambe-server-vocoder.socket
 
 [Service]
 EnvironmentFile=/etc/default/ambe-server
-ExecStart=/usr/bin/ambe-server -device ${DEVICE} -baud ${BAUD} -listen ${LISTEN} -idle ${IDLE}
+ExecStart=/usr/bin/ambe-server -settings /var/lib/ambe-server/settings.json -panel ${PANEL} -panel-hosts ${PANEL_HOSTS} -bind ${BIND}
 Restart=on-failure
 RestartSec=5
 DynamicUser=yes
+StateDirectory=ambe-server
+RuntimeDirectory=ambe-server
 SupplementaryGroups=dialout
 CapabilityBoundingSet=
 NoNewPrivileges=yes

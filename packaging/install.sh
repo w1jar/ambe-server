@@ -80,12 +80,11 @@ say "installing ambe-server"
 DEBIAN_FRONTEND=noninteractive apt-get install -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confold ambe-server
 
 say "installed $(ambe-server -version)"
-DEVICE=$(sed -n 's/^DEVICE=//p' "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'")
-if [ -n "$DEVICE" ] && [ ! -e "$DEVICE" ]; then
-	say "there is no $DEVICE yet. Plug the stick in, or set DEVICE in $CONF"
-	say "and run: sudo systemctl restart ambe-server"
-	for f in /dev/serial/by-id/*; do
-		[ -e "$f" ] && say "  found here: $f"
-	done
+PANEL=$(sed -n 's/^PANEL=//p' "$CONF" 2>/dev/null | tail -n 1 | tr -d "\"'")
+if [ -n "$PANEL" ]; then
+	case "$PANEL" in
+	:*) PANEL="$(hostname -I 2>/dev/null | awk '{ print $1 }')$PANEL" ;;
+	esac
+	say "control panel: http://$PANEL"
 fi
 say "log: journalctl -u ambe-server"

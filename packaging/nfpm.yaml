@@ -10,10 +10,11 @@ priority: optional
 maintainer: ambe-server <noreply@users.noreply.github.com>
 homepage: https://w1jar.github.io/ambe-server/
 description: |
-  AMBE-3000 vocoder on the network.
-  Puts a DVSI AMBE-3000 vocoder chip on a USB stick or serial board (ThumbDV,
+  AMBE vocoder on the network.
+  Puts DVSI AMBE-3000 vocoder chips on USB sticks or serial boards (ThumbDV,
   DV3000U) on the network over UDP, for programs that code and decode digital
-  voice with an AMBEserver.
+  voice with an AMBEserver. Can use a software vocoder in place of a stick.
+  Settings and status are in a control panel for a web browser.
 
 depends:
   - systemd
@@ -30,6 +31,30 @@ contents:
       mode: 0644
   - src: packaging/systemd/ambe-server.service
     dst: /lib/systemd/system/ambe-server.service
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/ambe-server-vocoder.socket
+    dst: /lib/systemd/system/ambe-server-vocoder.socket
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/ambe-server-vocoder@.service
+    dst: /lib/systemd/system/ambe-server-vocoder@.service
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/ambe-server-install.path
+    dst: /lib/systemd/system/ambe-server-install.path
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/ambe-server-install.service
+    dst: /lib/systemd/system/ambe-server-install.service
+    file_info:
+      mode: 0644
+  - src: packaging/install-vocoder.sh
+    dst: /usr/lib/ambe-server/install-vocoder
+    file_info:
+      mode: 0755
+  - src: packaging/dvswitch-keyring.gpg
+    dst: /usr/share/ambe-server/dvswitch-keyring.gpg
     file_info:
       mode: 0644
   - src: packaging/copyright

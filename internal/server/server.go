@@ -1,21 +1,22 @@
-// Package server puts an AMBE-3000 chip on a byte stream (a serial port) on
-// the network: each UDP datagram from a client goes to the chip, and each
-// packet of the chip goes to the client in a datagram of its own.
+// Package server puts AMBE-3000 chips on the network: each UDP datagram from
+// a client goes to a chip, and each packet of the chip goes to the client in
+// a datagram of its own.
 //
-// The chip has one encoder and one decoder and keeps state from frame to
-// frame, so one client uses it at a time. The others are ignored until it
-// has been quiet for a while.
+// A chip (here: an encoder, though it decodes too) keeps state from frame to
+// frame, so one client uses it at a time. Encoders on the same UDP port are a
+// pool: a new client gets one that is free. With one encoder on a port, that
+// is an ordinary AMBEserver.
 package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/netip"
-	"strings"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/w1jar/ambe-server/internal/dv3k"
@@ -23,206 +24,271 @@ import (
 
 const (
 	// takeoverQuiet is how long the client must have been quiet before a
-	// reset from another port of its address takes the chip over: that is
+	// reset from another port of its address takes its encoder over: that is
 	// the same program after a restart, or after it opened its link again.
 	takeoverQuiet = 200 * time.Millisecond
-
-	// A chip that has left this many packets unanswered for this long has
-	// stopped working.
-	maxUnanswered   = 50
-	unansweredAfter = 2 * time.Second
-
-	// partialWait is how long the rest of a packet from the chip may take.
-	partialWait = 250 * time.Millisecond
-
-	resetWait   = 1500 * time.Millisecond
-	controlWait = 500 * time.Millisecond
-	writeWait   = time.Second
-
-	// syncZeros is longer than any packet: it ends one that the chip is
-	// still waiting to see the end of. The chip skips zeros between packets.
-	syncZeros = dv3k.MaxFields + 8
 
 	dropLogEvery = 10 * time.Second
 )
 
-// Server is one chip on one UDP socket.
+// Spec says what an encoder is.
+type Spec struct {
+	Name string
+	Port int // UDP
+	// Software is set for an encoder that is a program and not a chip.
+	Software bool
+	// Open opens the byte stream to the chip. It is called again whenever the
+	// stream or the chip has failed; attempt counts the calls since the chip
+	// last worked. If the stream has a Name method, the status shows it.
+	Open func(attempt int) (io.ReadWriteCloser, error)
+	// Key stands for what Open opens. When the settings change, an encoder
+	// whose Key and Port are the same keeps running, and keeps its client.
+	Key string
+}
+
+// Server runs encoders. Set the fields before the first Apply.
 type Server struct {
-	Conn *net.UDPConn
-	// Open opens the port the chip is on. It is called again whenever the
-	// port or the chip has failed.
-	Open func() (io.ReadWriteCloser, error)
-	// Idle is how long a client must be quiet before another one gets the
-	// chip.
-	Idle time.Duration
-	// Retry is the gap between attempts to open the port and set up the chip.
+	// Bind is the address to listen on; the zero value is all of them.
+	Bind netip.Addr
+	// Retry is the gap between attempts to get an encoder or a port to work.
 	Retry time.Duration
 	Log   *log.Logger
 
-	in chan datagram
+	applying sync.Mutex // held for the whole of Apply
 
-	client netip.AddrPort // who has the chip; the zero value is nobody
-	last   time.Time      // when its last packet came
-	fresh  bool           // nobody has used the chip since it was set up
-
-	unanswered int       // packets to the chip since its last answer
-	waiting    time.Time // when the first of them was sent
+	mu       sync.Mutex // for all below, and the encoders' and ports' fields
+	idle     time.Duration
+	encoders []*encoder // in the order of preference
+	ports    map[int]*port
 
 	dropped  int
 	dropFrom netip.AddrPort
 	dropLog  time.Time
 }
 
+// task is a goroutine that can be stopped.
+type task struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func start(f func(context.Context)) task {
+	ctx, cancel := context.WithCancel(context.Background())
+	t := task{cancel, make(chan struct{})}
+	go func() { defer close(t.done); f(ctx) }()
+	return t
+}
+
+func (t task) stop() { t.cancel(); <-t.done }
+
+// port is a UDP port that has encoders.
+type port struct {
+	task
+	number int
+	conn   *net.UDPConn // nil while it cannot be opened
+	err    string       // then: why
+}
+
 type datagram struct {
-	from netip.AddrPort
-	data []byte
-	at   time.Time
+	from   netip.AddrPort
+	data   []byte
+	at     time.Time
+	reset  bool // it starts with a reset
+	change bool // it is the first of a new client
 }
 
-// Run serves until ctx ends (it then returns nil) or the socket fails. It
-// closes the socket.
-func (s *Server) Run(ctx context.Context) error {
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	defer s.Conn.Close()
-	s.in = make(chan datagram, 64)
-	go func() { cancel(s.receive(ctx)) }()
-	defer context.AfterFunc(ctx, func() { s.Conn.Close() })()
+// Apply makes specs the encoders, in this order of preference. idle is how
+// long a client must be quiet before another one gets its encoder. Encoders
+// that are the same as before are not disturbed.
+func (s *Server) Apply(specs []Spec, idle time.Duration) {
+	s.applying.Lock()
+	defer s.applying.Unlock()
 
-	var lastErr string
+	s.mu.Lock()
+	s.idle = idle
+	old := slices.Clone(s.encoders)
+	keep := make([]*encoder, len(specs))
+	// Those with the same name come first: of two software encoders on one
+	// port, the right one is to go.
+	for _, sameName := range []bool{true, false} {
+		for i, spec := range specs {
+			if keep[i] != nil {
+				continue
+			}
+			at := slices.IndexFunc(old, func(e *encoder) bool {
+				return e.spec.Key == spec.Key && e.spec.Port == spec.Port && (!sameName || e.spec.Name == spec.Name)
+			})
+			if at >= 0 {
+				keep[i] = old[at]
+				keep[i].spec.Name = spec.Name
+				old = slices.Delete(old, at, at+1)
+			}
+		}
+	}
+	s.encoders = slices.DeleteFunc(slices.Clone(keep), func(e *encoder) bool { return e == nil })
+	var closing []*port
+	for n, p := range s.ports {
+		if !slices.ContainsFunc(specs, func(spec Spec) bool { return spec.Port == n }) {
+			closing = append(closing, p)
+			delete(s.ports, n)
+		}
+	}
+	s.mu.Unlock()
+
+	// A new encoder may need the device of one that goes, so wait for it.
+	for _, e := range old {
+		e.cancel()
+	}
+	for _, e := range old {
+		e.stop()
+	}
+	for _, p := range closing {
+		p.stop()
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ports == nil {
+		s.ports = map[int]*port{}
+	}
+	for i, spec := range specs {
+		if s.ports[spec.Port] == nil {
+			p := &port{number: spec.Port}
+			s.ports[spec.Port] = p
+			p.task = start(func(ctx context.Context) { s.serve(ctx, p) })
+		}
+		if keep[i] == nil {
+			e := &encoder{server: s, port: s.ports[spec.Port], spec: spec, in: make(chan datagram, 64)}
+			keep[i] = e
+			e.task = start(e.run)
+		}
+	}
+	s.encoders = keep
+}
+
+// serve opens the port and hands out what comes in, until ctx ends.
+func (s *Server) serve(ctx context.Context, p *port) {
 	for ctx.Err() == nil {
-		err := s.session(ctx, func() { lastErr = "" })
+		conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(netip.AddrPortFrom(s.Bind, uint16(p.number))))
+		if err == nil {
+			s.portState(p, conn, "")
+			stop := context.AfterFunc(ctx, func() { conn.Close() })
+			err = s.receive(p, conn)
+			stop()
+			conn.Close()
+		}
 		if ctx.Err() != nil {
-			break
+			return
 		}
-		// The same failure on every attempt is logged once.
-		if msg := err.Error(); msg != lastErr {
-			s.Log.Printf("%s; trying again every %s", msg, s.Retry)
-			lastErr = msg
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(s.Retry):
-		}
+		s.portState(p, nil, fmt.Sprintf("UDP port %d: %v", p.number, err))
+		pause(ctx, s.Retry)
 	}
-	if err := context.Cause(ctx); !errors.Is(err, context.Canceled) {
-		return err
-	}
-	return nil
 }
 
-// receive reads datagrams into s.in. When nobody takes them (the chip is
-// away) it drops them.
-func (s *Server) receive(ctx context.Context) error {
+func (s *Server) portState(p *port, conn *net.UDPConn, problem string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if problem != "" && problem != p.err {
+		s.Log.Printf("%s; trying again every %s", problem, s.Retry)
+	}
+	p.conn, p.err = conn, problem
+}
+
+func (s *Server) receive(p *port, conn *net.UDPConn) error {
 	buf := make([]byte, 4096)
 	for {
-		n, from, err := s.Conn.ReadFromUDPAddrPort(buf)
+		n, from, err := conn.ReadFromUDPAddrPort(buf)
 		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return fmt.Errorf("receive: %w", err)
-		}
-		d := datagram{from: from, data: append([]byte(nil), buf[:n]...), at: time.Now()}
-		select {
-		case s.in <- d:
-		default:
-		}
-	}
-}
-
-// chip is the open port with a reader on it.
-type chip struct {
-	port    io.ReadWriteCloser
-	packets chan []byte
-	failed  chan error // gets the reader's error
-}
-
-// session opens the port, sets the chip up and passes packets until
-// something fails. up is called once the chip works.
-func (s *Server) session(ctx context.Context, up func()) error {
-	port, err := s.Open()
-	if err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	defer close(done)
-	defer port.Close()
-	c := &chip{port: port, packets: make(chan []byte, 64), failed: make(chan error, 1)}
-	go c.read(done)
-
-	// An earlier run may have stopped in the middle of a packet.
-	if err := c.write(make([]byte, syncZeros)); err != nil {
-		return err
-	}
-	if err := c.setup(ctx); err != nil {
-		return err
-	}
-	up()
-	s.Log.Printf("chip ready: %s", c.identity(ctx))
-	s.fresh, s.unanswered = true, 0
-	for len(s.in) > 0 { // sent while the chip was away: too old to be of use
-		<-s.in
-	}
-
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case err := <-c.failed:
 			return err
-		case p := <-c.packets:
-			s.unanswered = 0
-			if s.client.IsValid() {
-				// A client that has gone away is no fault of the server's.
-				_, _ = s.Conn.WriteToUDPAddrPort(p, s.client)
-			}
-		case d := <-s.in:
-			if err := s.handle(ctx, c, d); err != nil {
-				return err
-			}
 		}
+		d := datagram{from: from, data: slices.Clone(buf[:n]), at: time.Now()}
+		d.reset = dv3k.IsReset(d.data)
+		s.route(p, d)
 	}
 }
 
-// handle passes a client's datagram to the chip, if it is the client's turn.
-func (s *Server) handle(ctx context.Context, c *chip, d datagram) error {
+// route gives a client's datagram to its encoder. A new client gets one if
+// it can.
+func (s *Server) route(p *port, d datagram) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if !dv3k.Whole(d.data) {
 		s.drop(d, "not a chip packet")
-		return nil
+		return
 	}
-	reset := dv3k.IsReset(d.data)
-	if d.from != s.client {
-		if s.client.IsValid() {
-			quiet := d.at.Sub(s.last)
-			restarted := reset && d.from.Addr() == s.client.Addr() && quiet >= takeoverQuiet
-			if quiet < s.Idle && !restarted {
-				s.drop(d, "the chip is in use by "+addr(s.client))
-				return nil
-			}
-		}
-		s.Log.Printf("client %s", addr(d.from))
-		s.client = d.from
-		// The chip still has the settings and the voice state of the client
-		// before, unless this one starts with a reset of its own.
-		if !s.fresh && !reset {
-			if err := c.setup(ctx); err != nil {
-				return err
-			}
-			s.unanswered = 0
+	var own *encoder
+	for _, e := range s.encoders {
+		if e.port == p && e.client == d.from {
+			own = e
 		}
 	}
-	s.fresh = false
-	s.last = d.at
+	e := own
+	if e == nil || !e.ready {
+		// A client whose encoder has failed waits for it, for the settings it
+		// made there. With a reset it starts anew, and may do so elsewhere.
+		if own != nil && !d.reset {
+			s.drop(d, "its encoder does not work")
+			return
+		}
+		var why string
+		if e, why = s.free(p, d); e == nil {
+			s.drop(d, why)
+			return
+		}
+		if own != nil {
+			own.client = netip.AddrPort{}
+		}
+		s.Log.Printf("%s: client %s", e.spec.Name, addr(d.from))
+		d.change = true
+		e.client, e.since, e.rate = d.from, d.at, ""
+	}
+	e.last = d.at
+	if d.reset {
+		e.rate = ""
+	}
+	if r := dv3k.RateAsked(d.data); r != "" {
+		e.asked = r
+	}
+	select {
+	case e.in <- d:
+	default: // it is stuck, and will be found so
+	}
+}
 
-	if s.unanswered == 0 {
-		s.waiting = time.Now()
+// free is an encoder of the port for a new client: one that nobody has, or
+// else the one whose client has been quiet for the longest time, if that is
+// long enough. If there is none, why says so.
+func (s *Server) free(p *port, d datagram) (best *encoder, why string) {
+	working, sameHost := 0, (*encoder)(nil)
+	for _, e := range s.encoders {
+		if e.port != p || !e.ready {
+			continue
+		}
+		working++
+		if !e.client.IsValid() {
+			return e, ""
+		}
+		quiet := d.at.Sub(e.last)
+		if quiet >= s.idle && (best == nil || e.last.Before(best.last)) {
+			best = e
+		}
+		if d.reset && d.from.Addr() == e.client.Addr() && quiet >= takeoverQuiet && (sameHost == nil || e.last.Before(sameHost.last)) {
+			sameHost = e
+		}
 	}
-	s.unanswered++
-	if s.unanswered > maxUnanswered && time.Since(s.waiting) > unansweredAfter {
-		return errors.New("the chip has stopped answering")
+	if best == nil {
+		best = sameHost
 	}
-	return c.write(d.data)
+	switch {
+	case best != nil:
+		return best, ""
+	case working == 0:
+		return nil, "no encoder is ready"
+	case working == 1:
+		return nil, "the encoder is in use"
+	default:
+		return nil, "all encoders are in use"
+	}
 }
 
 // drop counts a datagram that is not passed on, and logs now and then.
@@ -238,100 +304,58 @@ func (s *Server) drop(d datagram, why string) {
 	s.dropFrom, s.dropLog = d.from, time.Now()
 }
 
-// addr is a for the log: an IPv4 address without its IPv6 form.
+// addr is a for people: an IPv4 address without its IPv6 form.
 func addr(a netip.AddrPort) string {
 	return netip.AddrPortFrom(a.Addr().Unmap(), a.Port()).String()
 }
 
-func (c *chip) write(p []byte) error {
-	if d, ok := c.port.(interface{ SetWriteDeadline(time.Time) error }); ok {
-		_ = d.SetWriteDeadline(time.Now().Add(writeWait))
-	}
-	if _, err := c.port.Write(p); err != nil {
-		return fmt.Errorf("write to the chip: %w", err)
-	}
-	return nil
-}
-
-// read cuts what the chip sends into packets until the port fails or done is
-// closed.
-func (c *chip) read(done <-chan struct{}) {
-	var split dv3k.Splitter
-	var lastRead time.Time
-	buf := make([]byte, 1024)
-	for {
-		n, err := c.port.Read(buf)
-		if err != nil {
-			c.failed <- fmt.Errorf("read from the chip: %w", err)
-			return
-		}
-		var ps [][]byte
-		// Lost bytes leave a packet that never ends. Without this it would
-		// take the packets after it for its own.
-		for split.Partial() && time.Since(lastRead) > partialWait {
-			ps = append(ps, split.Discard()...)
-		}
-		lastRead = time.Now()
-		ps = append(ps, split.Feed(buf[:n])...)
-		for _, p := range ps {
-			select {
-			case c.packets <- p:
-			case <-done:
-				return
-			}
-		}
+func pause(ctx context.Context, d time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(d):
 	}
 }
 
-// setup resets the chip and turns its parity fields off. That is how clients
-// written for an AMBEserver expect to find it.
-func (c *chip) setup(ctx context.Context) error {
-	if _, err := c.ask(ctx, dv3k.New(dv3k.Control, dv3k.FieldReset), dv3k.FieldReady, resetWait); err != nil {
-		return fmt.Errorf("reset the chip: %w", err)
-	}
-	// After a reset the chip wants parity until it is told otherwise.
-	if _, err := c.ask(ctx, dv3k.NewParity(dv3k.Control, dv3k.FieldParityMode, 0), dv3k.FieldParityMode, controlWait); err != nil {
-		return fmt.Errorf("turn the chip's parity off: %w", err)
-	}
-	return nil
+// Status is how an encoder is doing.
+type Status struct {
+	Name     string `json:"name"`
+	Port     int    `json:"port"`
+	Software bool   `json:"software"`
+	Ready    bool   `json:"ready"`
+	Problem  string `json:"problem"` // why it is not ready, once known
+	Device   string `json:"device"`
+	Chip     string `json:"chip"` // what it calls itself
+	Client   string `json:"client"`
+	Since    int64  `json:"since"` // ms since the client got it
+	Quiet    int64  `json:"quiet"` // ms since the client's last packet
+	InUse    bool   `json:"inUse"` // another client would not get it now
+	Rate     string `json:"rate"`
+	Refused  bool   `json:"refused"` // it cannot work at that rate
+	Encoded  uint64 `json:"encoded"` // frames since it was started
+	Decoded  uint64 `json:"decoded"`
 }
 
-// identity is the chip's name and version, for the log.
-func (c *chip) identity(ctx context.Context) string {
-	var out []string
-	for _, id := range []byte{dv3k.FieldProductID, dv3k.FieldVersion} {
-		b, err := c.ask(ctx, dv3k.New(dv3k.Control, id), id, controlWait)
-		if err != nil {
-			continue
+// Status is how the encoders are doing, and how many packets were ignored.
+func (s *Server) Status() (encoders []Status, dropped int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	encoders = []Status{}
+	now := time.Now()
+	for _, e := range s.encoders {
+		st := Status{
+			Name: e.spec.Name, Port: e.spec.Port, Software: e.spec.Software,
+			Ready: e.ready && e.port.conn != nil, Problem: e.problem, Device: e.device, Chip: e.chip,
+			Rate: e.rate, Refused: e.refused, Encoded: e.encoded, Decoded: e.decoded,
 		}
-		name, _, _ := strings.Cut(string(b), "\x00")
-		out = append(out, fmt.Sprintf("%q", name))
-	}
-	if len(out) == 0 {
-		return "it does not say what it is"
-	}
-	return strings.Join(out, " ")
-}
-
-// ask sends a control packet and waits for the control packet that starts
-// with the field want. Anything else that comes meanwhile is dropped.
-func (c *chip) ask(ctx context.Context, req []byte, want byte, wait time.Duration) ([]byte, error) {
-	if err := c.write(req); err != nil {
-		return nil, err
-	}
-	timeout := time.After(wait)
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case err := <-c.failed:
-			return nil, err
-		case p := <-c.packets:
-			if id, data, ok := dv3k.ControlField(p); ok && id == want {
-				return data, nil
-			}
-		case <-timeout:
-			return nil, errors.New("no answer")
+		if e.port.err != "" {
+			st.Problem = e.port.err
 		}
+		if e.client.IsValid() {
+			quiet := now.Sub(e.last)
+			st.Client, st.InUse = addr(e.client), quiet < s.idle
+			st.Since, st.Quiet = now.Sub(e.since).Milliseconds(), quiet.Milliseconds()
+		}
+		encoders = append(encoders, st)
 	}
+	return encoders, s.dropped
 }

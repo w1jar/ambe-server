@@ -1,0 +1,11 @@
+[Unit]
+Description=Software vocoders of ambe-server
+PartOf=ambe-server.service
+
+[Socket]
+ListenStream=/run/ambe-server-vocoder.sock
+SocketGroup=dialout
+SocketMode=0660
+Accept=yes
+MaxConnections=32
+RemoveOnStop=yes

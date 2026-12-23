@@ -3,7 +3,7 @@
 // A packet is a start byte (0x61), the length of its fields (two bytes, big
 // endian), its type, then the fields, the first of which starts with its ID.
 // The server passes packets on without looking into the fields, except to see
-// whether a control packet resets the chip.
+// whether a control packet resets the chip or sets its rate.
 package dv3k
 
 import (
@@ -30,6 +30,8 @@ const (
 
 // IDs of the control fields the server uses.
 const (
+	FieldRateT      = 0x09 // a rate by its number in the chip's table
+	FieldRateP      = 0x0A // a rate by its parameters
 	FieldParity     = 0x2F
 	FieldProductID  = 0x30
 	FieldVersion    = 0x31

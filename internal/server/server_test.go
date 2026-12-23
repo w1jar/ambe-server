@@ -2,11 +2,12 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"log"
 	"net"
+	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,53 +17,90 @@ import (
 )
 
 var (
-	rateP  = append([]byte{emu.FieldRateP}, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0x48)
+	rateP  = append([]byte{dv3k.FieldRateP}, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0x48)
 	encode = dv3k.New(dv3k.Speech, append([]byte{0, 160}, make([]byte, 320)...)...)
 )
 
-// rig is a server on an emulated chip.
-type rig struct {
-	t    *testing.T
-	addr *net.UDPAddr
-	chip *emu.Chip
+// stick is an emulated chip that can be unplugged.
+type stick struct {
+	chip emu.Chip
 
 	mu    sync.Mutex
 	line  net.Conn // the chip's end of the open port
 	away  bool
 	opens int
+	last  int // the last attempt
 }
 
-func start(t *testing.T, idle time.Duration) *rig {
+// rig is a server on emulated chips, all on one port.
+type rig struct {
+	t *testing.T
+	*stick
+	sticks []*stick
+	s      *Server
+	addr   *net.UDPAddr
+}
+
+func start1(t *testing.T, idle time.Duration) *rig { return startN(t, idle, 1) }
+
+func startN(t *testing.T, idle time.Duration, n int) *rig {
 	t.Helper()
 	t.Parallel()
-	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatal(err)
+	r := &rig{t: t, addr: &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: freePort(t)}}
+	for range n {
+		r.sticks = append(r.sticks, &stick{})
 	}
-	r := &rig{t: t, addr: conn.LocalAddr().(*net.UDPAddr), chip: &emu.Chip{}}
-	s := &Server{Conn: conn, Open: r.open, Idle: idle, Retry: 20 * time.Millisecond, Log: log.New(io.Discard, "", 0)}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- s.Run(ctx) }()
+	r.stick = r.sticks[0]
+	r.s = &Server{Bind: netip.MustParseAddr("127.0.0.1"), Retry: 20 * time.Millisecond, Log: log.New(io.Discard, "", 0)}
+	r.s.Apply(r.specs(), idle)
 	t.Cleanup(func() {
-		cancel()
+		done := make(chan bool)
+		go func() { r.s.Apply(nil, idle); close(done) }()
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("Run: %v", err)
-			}
+		case <-done:
 		case <-time.After(3 * time.Second):
-			t.Error("Run does not end")
+			t.Error("the server does not end")
 		}
 	})
-	r.until("the chip is set up", func() bool { return r.chip.Resets() == 1 })
-	time.Sleep(20 * time.Millisecond) // the questions after the reset
+	r.untilReady(n)
 	return r
 }
 
-func (r *rig) open() (io.ReadWriteCloser, error) {
+func (r *rig) specs() (out []Spec) {
+	for i, k := range r.sticks {
+		name := string(rune('A' + i))
+		out = append(out, Spec{Name: name, Key: name, Port: r.addr.Port, Open: k.open})
+	}
+	return out
+}
+
+func (r *rig) untilReady(n int) {
+	r.t.Helper()
+	r.until("the encoders are ready", func() bool {
+		got := 0
+		all, _ := r.s.Status()
+		for _, e := range all {
+			if e.Ready {
+				got++
+			}
+		}
+		return got == n
+	})
+}
+
+func freePort(t *testing.T) int {
+	c, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	return c.LocalAddr().(*net.UDPAddr).Port
+}
+
+func (r *stick) open(attempt int) (io.ReadWriteCloser, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.last = attempt
 	if r.away {
 		return nil, errors.New("no such device")
 	}
@@ -73,16 +111,16 @@ func (r *rig) open() (io.ReadWriteCloser, error) {
 	return a, nil
 }
 
-func (r *rig) opened() int { r.mu.Lock(); defer r.mu.Unlock(); return r.opens }
+func (r *stick) opened() int { r.mu.Lock(); defer r.mu.Unlock(); return r.opens }
 
-func (r *rig) unplug() {
+func (r *stick) unplug() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.away = true
 	r.line.Close()
 }
 
-func (r *rig) plug() { r.mu.Lock(); defer r.mu.Unlock(); r.away = false }
+func (r *stick) plug() { r.mu.Lock(); defer r.mu.Unlock(); r.away = false }
 
 func (r *rig) until(what string, ok func() bool) {
 	r.t.Helper()
@@ -130,7 +168,7 @@ func (c *client) next(wait time.Duration) []byte {
 
 func (c *client) setRate() {
 	c.t.Helper()
-	if a := c.ask(dv3k.New(dv3k.Control, rateP...)); !bytes.Equal(a, dv3k.New(dv3k.Control, emu.FieldRateP, 0)) {
+	if a := c.ask(dv3k.New(dv3k.Control, rateP...)); !bytes.Equal(a, dv3k.New(dv3k.Control, dv3k.FieldRateP, 0)) {
 		c.t.Fatalf("rate: % x", a)
 	}
 }
@@ -149,7 +187,7 @@ func (c *client) coded() (rate byte, ok bool) {
 }
 
 func TestPassesPackets(t *testing.T) {
-	r := start(t, time.Minute)
+	r := start1(t, time.Minute)
 	c := r.client()
 	// Parity is off without the client asking for it.
 	if a := c.ask(dv3k.New(dv3k.Control, dv3k.FieldProductID)); !bytes.Equal(a, dv3k.New(dv3k.Control, append([]byte{dv3k.FieldProductID}, emu.Product+"\x00"...)...)) {
@@ -169,7 +207,7 @@ func TestPassesPackets(t *testing.T) {
 }
 
 func TestTwoPacketsInOneDatagram(t *testing.T) {
-	r := start(t, time.Minute)
+	r := start1(t, time.Minute)
 	c := r.client()
 	if a := c.ask(append(dv3k.New(dv3k.Control, rateP...), encode...)); len(a) != 6 {
 		t.Fatalf("first answer: % x", a)
@@ -180,7 +218,7 @@ func TestTwoPacketsInOneDatagram(t *testing.T) {
 }
 
 func TestIgnoresOtherData(t *testing.T) {
-	r := start(t, time.Minute)
+	r := start1(t, time.Minute)
 	noise := r.client()
 	for _, b := range [][]byte{[]byte("hello"), encode[:50], append(bytes.Clone(encode), 0), {0x61}} {
 		if a := noise.ask(b); a != nil {
@@ -194,7 +232,7 @@ func TestIgnoresOtherData(t *testing.T) {
 
 func TestOneClientAtATime(t *testing.T) {
 	const idle = 400 * time.Millisecond
-	r := start(t, idle)
+	r := start1(t, idle)
 	a, b := r.client(), r.client()
 	a.setRate()
 	if _, ok := b.coded(); ok {
@@ -218,7 +256,7 @@ func TestOneClientAtATime(t *testing.T) {
 
 func TestQuietClientKeepsItsSettings(t *testing.T) {
 	const idle = 50 * time.Millisecond
-	r := start(t, idle)
+	r := start1(t, idle)
 	c := r.client()
 	c.setRate()
 	time.Sleep(4 * idle)
@@ -228,9 +266,9 @@ func TestQuietClientKeepsItsSettings(t *testing.T) {
 }
 
 func TestRestartedClientTakesOver(t *testing.T) {
-	r := start(t, time.Minute)
+	r := start1(t, time.Minute)
 	old, restarted := r.client(), r.client()
-	reset := dv3k.New(dv3k.Control, dv3k.FieldReset)
+	reset := reset()
 	old.setRate()
 	if a := restarted.ask(reset); a != nil {
 		t.Fatalf("a reset took the chip from a client in the middle of a call: % x", a)
@@ -249,7 +287,7 @@ func TestRestartedClientTakesOver(t *testing.T) {
 }
 
 func TestUnplugged(t *testing.T) {
-	r := start(t, time.Minute)
+	r := start1(t, time.Minute)
 	c := r.client()
 	c.setRate()
 	r.unplug()
@@ -257,8 +295,7 @@ func TestUnplugged(t *testing.T) {
 		t.Fatal("an answer without a chip")
 	}
 	r.plug()
-	r.until("the chip is set up again", func() bool { return r.chip.Resets() == 2 })
-	time.Sleep(20 * time.Millisecond)
+	r.untilReady(1)
 	c.setRate()
 	if rate, ok := c.coded(); !ok || rate != 0x48 {
 		t.Fatalf("after it came back: %x %v", rate, ok)
@@ -266,7 +303,7 @@ func TestUnplugged(t *testing.T) {
 }
 
 func TestChipStopsAnswering(t *testing.T) {
-	r := start(t, time.Minute)
+	r := start1(t, time.Minute)
 	c := r.client()
 	c.setRate()
 	r.chip.Mute(true)
@@ -279,4 +316,119 @@ func TestChipStopsAnswering(t *testing.T) {
 	r.until("the port is opened again", func() bool { return r.opened() >= 2 && r.chip.Resets() >= 2 })
 	time.Sleep(50 * time.Millisecond)
 	c.setRate()
+}
+
+func reset() []byte { return dv3k.New(dv3k.Control, dv3k.FieldReset) }
+
+func TestPoolGivesEachClientItsOwn(t *testing.T) {
+	const idle = 400 * time.Millisecond
+	r := startN(t, idle, 2)
+	a, b, c := r.client(), r.client(), r.client()
+	a.setRate()
+	if rate, ok := b.coded(); !ok || rate != 0 {
+		t.Fatalf("the second client: %x %v", rate, ok)
+	}
+	if rate, ok := a.coded(); !ok || rate != 0x48 {
+		t.Fatalf("the first client: %x %v", rate, ok)
+	}
+	if _, ok := c.coded(); ok {
+		t.Fatal("a third client got one of two encoders")
+	}
+	st, dropped := r.s.Status()
+	if len(st) != 2 || st[0].Encoded != 1 || st[1].Encoded != 1 || !st[0].InUse || !st[1].InUse || dropped != 1 {
+		t.Errorf("status: %+v, %d dropped", st, dropped)
+	}
+	// The one that has been quiet for the longest time goes first.
+	time.Sleep(idle / 2)
+	b.coded()
+	time.Sleep(idle/2 + 50*time.Millisecond)
+	if _, ok := c.coded(); !ok {
+		t.Fatal("no encoder after the idle time")
+	}
+	if _, ok := b.coded(); !ok {
+		t.Error("the client that was not quiet lost its encoder")
+	}
+}
+
+func TestPoolMovesAClient(t *testing.T) {
+	r := startN(t, time.Minute, 2)
+	c := r.client()
+	c.setRate()
+	r.sticks[0].unplug()
+	r.untilReady(1)
+	if _, ok := c.coded(); ok {
+		t.Fatal("moved to an encoder that does not have its settings")
+	}
+	if a := c.ask(reset()); len(a) == 0 {
+		t.Fatal("not moved with a reset")
+	}
+	if r.sticks[1].chip.Resets() != 2 {
+		t.Error("the other chip was not used")
+	}
+}
+
+func TestApplyLeavesTheRestAlone(t *testing.T) {
+	r := startN(t, time.Minute, 2)
+	a, b := r.client(), r.client()
+	a.setRate()
+	b.setRate()
+	// The first goes, the second gets another name, a third comes.
+	third := &stick{}
+	specs := r.specs()[1:]
+	specs[0].Name = "renamed"
+	specs = append(specs, Spec{Name: "C", Key: "C", Port: freePort(t), Open: third.open})
+	r.s.Apply(specs, time.Minute)
+	r.untilReady(2)
+	if rate, ok := b.coded(); !ok || rate != 0x48 {
+		t.Fatalf("the client of the one that stays: %x %v", rate, ok)
+	}
+	if n := r.sticks[1].opened(); n != 1 {
+		t.Errorf("it was opened %d times", n)
+	}
+	if _, ok := a.coded(); ok {
+		t.Error("the one that went still answers")
+	}
+	st, _ := r.s.Status()
+	names := []string{st[0].Name, st[1].Name}
+	if !slices.Equal(names, []string{"renamed", "C"}) {
+		t.Errorf("%q", names)
+	}
+}
+
+func TestPortInUse(t *testing.T) {
+	r := startN(t, time.Minute, 1)
+	taken, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := r.specs()
+	specs[0].Port = taken.LocalAddr().(*net.UDPAddr).Port
+	r.s.Apply(specs, time.Minute)
+	r.until("the status says so", func() bool { st, _ := r.s.Status(); return st[0].Problem != "" && !st[0].Ready })
+	taken.Close()
+	r.untilReady(1)
+}
+
+func TestAttempts(t *testing.T) {
+	r := startN(t, time.Minute, 1)
+	r.unplug()
+	last := func() int { r.mu.Lock(); defer r.mu.Unlock(); return r.last }
+	r.until("it has tried a few times", func() bool { return last() >= 3 })
+	r.plug()
+	r.untilReady(1)
+	r.unplug()
+	r.until("the count starts again", func() bool { return last() <= 1 })
+}
+
+func TestRateInStatus(t *testing.T) {
+	r := startN(t, time.Minute, 1)
+	c := r.client()
+	c.ask(dv3k.New(dv3k.Control, dv3k.FieldRateT, 33))
+	if st, _ := r.s.Status(); st[0].Rate == "" || st[0].Refused {
+		t.Errorf("%+v", st[0])
+	}
+	c.ask(reset())
+	if st, _ := r.s.Status(); st[0].Rate != "" {
+		t.Errorf("after a reset: %+v", st[0])
+	}
 }

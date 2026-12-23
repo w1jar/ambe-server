@@ -1,0 +1,7 @@
+# The control panel leaves this file to have the software vocoder installed.
+[Unit]
+Description=Requests to install the software vocoder of ambe-server
+PartOf=ambe-server.service
+
+[Path]
+PathExists=/run/ambe-server/install-vocoder

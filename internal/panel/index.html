@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ambe-server</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2 6v4M5 3v10M8 5v6M11 2v12M14 6v4' stroke='%230369a1' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#f3f5f8, #0a0e14); --surface: light-dark(#fff, #111821); --field: light-dark(#fff, #19222e);
+  --line: light-dark(#cfd6df, #273344); --fg: light-dark(#0f172a, #e6edf6); --muted: light-dark(#566274, #93a1b5);
+  --accent: light-dark(#0369a1, #38bdf8); --accent-fg: light-dark(#fff, #04121c);
+  --ok: light-dark(#15803d, #4ade80); --warn: light-dark(#a16207, #facc15); --danger: light-dark(#b91c1c, #f87171);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-text-size-adjust: 100%; }
+main { max-width: 900px; margin: 0 auto; padding: 20px 16px 48px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+h1 { font-size: 22px; margin: 0; }
+h2 { font-size: 16px; margin: 32px 0 8px; }
+p { margin: 6px 0; }
+.muted { color: var(--muted); }
+.box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+.pad { padding: 14px 16px; }
+.problem { color: var(--danger); }
+#offline { margin-top: 12px; border-color: var(--danger); }
+[hidden] { display: none !important; }
+
+.encoder { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 2px 10px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.encoder:first-child { border-top: 0; }
+.dot { width: 10px; height: 10px; margin-top: 6px; border-radius: 50%; background: var(--muted); }
+.dot.ready { background: var(--ok); } .dot.busy { background: var(--accent); } .dot.bad { background: var(--danger); }
+.encoder .name { font-weight: 600; overflow-wrap: anywhere; }
+.encoder .state { text-align: right; }
+.encoder .more { grid-column: 2 / -1; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.encoder .more.problem { color: var(--danger); }
+.encoder .more.warn { color: var(--warn); }
+
+fieldset { border: 0; border-bottom: 1px solid var(--line); margin: 0; padding: 14px 16px; min-width: 0; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 10px; align-items: end; }
+label { display: block; font-size: 13px; color: var(--muted); }
+.w-name, .w-device { grid-column: span 4; } .w-type, .w-baud { grid-column: span 3; } .w-port { grid-column: span 2; }
+.w-buttons { grid-column: span 3; display: flex; gap: 8px; justify-content: flex-end; }
+input, select, button { font: inherit; color: var(--fg); }
+input, select { font-size: 15px; display: block; width: 100%; height: 36px; margin-top: 3px; padding: 0 9px; background: var(--field); border: 1px solid var(--line); border-radius: 7px; }
+button { height: 36px; padding: 0 13px; background: var(--field); border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.idle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 15px; color: var(--fg); }
+.idle input { width: 80px; margin: 0; }
+pre { margin: 0; padding: 12px 16px; max-height: 320px; overflow: auto; font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+#output { margin-top: 10px; border-top: 1px solid var(--line); }
+@media (max-width: 640px) {
+  input, select { font-size: 16px; }
+  .w-name, .w-device, .w-baud, .w-buttons { grid-column: 1 / -1; } .w-type { grid-column: span 7; } .w-port { grid-column: span 5; }
+  .w-buttons { order: 1; }
+}
+</style>
+</head>
+<body>
+<main>
+<header><h1>ambe-server</h1><span class="muted" id="about"></span></header>
+<div class="box pad problem" id="offline" role="alert" hidden>No answer from ambe-server. Trying again…</div>
+
+<h2>Encoders</h2>
+<div class="box" id="encoders"></div>
+<p class="muted" id="connect"></p>
+
+<h2>Settings</h2>
+<form class="box" id="form">
+  <div id="rows"></div>
+  <div class="pad">
+    <div class="row">
+      <button type="button" id="add-stick">Add AMBE stick</button>
+      <button type="button" id="add-software">Add software vocoder</button>
+    </div>
+    <p class="muted">Encoders with the same UDP port share its clients: each new client gets the first one that is free. Give an encoder a port of its own to choose it in your program.</p>
+    <p><label class="idle">Another program may take an encoder after <input type="number" id="idle" min="1" max="3600" required> seconds without a packet</label></p>
+    <div class="row">
+      <button class="main" id="save">Save</button>
+      <button type="button" id="undo">Undo changes</button>
+      <span id="saved" role="status"></span>
+    </div>
+  </div>
+</form>
+
+<h2>Software vocoder</h2>
+<div class="box">
+  <div class="pad">
+    <p id="vocoder"></p>
+    <p class="muted">It is md380-emu from DVSwitch. It works for DMR, YSF and NXDN, but not for D-Star, which needs a stick.</p>
+    <button type="button" class="main" id="install" hidden>Install</button>
+    <div id="install-error" class="problem" role="alert"></div>
+  </div>
+  <pre id="output" hidden tabindex="0" aria-label="Output of the installation"></pre>
+</div>
+
+<h2>Log</h2>
+<pre class="box" id="log" tabindex="0" aria-label="Log"></pre>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+
+// el makes an element. Text always goes in as text, never as HTML.
+function el(tag, props, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children.filter(c => c != null));
+  return e;
+}
+
+// show puts text into an element, if it is not there yet: a selection stays.
+function show(e, text) { if (e.textContent !== text) e.textContent = text; }
+
+async function call(path, options) {
+  const r = await fetch(path, options);
+  const text = await r.text();
+  if (!r.ok) throw new Error(text.trim() || r.statusText);
+  return text ? JSON.parse(text) : null;
+}
+
+const sentence = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+
+function span(ms) {
+  const s = Math.floor(ms / 1000);
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ' min';
+  if (s < 86400) return Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min';
+  return Math.floor(s / 86400) + ' d ' + Math.floor(s % 86400 / 3600) + ' h';
+}
+
+// ---- Status
+
+function encoderRow(e) {
+  let dot = '', state = 'Starting…';
+  if (e.ready && e.client && e.inUse) [dot, state] = ['busy', 'In use'];
+  else if (e.ready) [dot, state] = ['ready', 'Free'];
+  else if (e.problem) [dot, state] = ['bad', 'Not working'];
+  const what = [e.software ? 'Software vocoder' : 'AMBE stick', 'UDP port ' + e.port];
+  if (e.ready && e.device) what.push(e.device);
+  if (e.ready && !e.software && e.chip) what.push(e.chip);
+  const row = el('div', {className: 'encoder'},
+    el('span', {className: 'dot ' + dot}),
+    el('span', {className: 'name'}, e.name),
+    el('span', {className: 'state'}, state),
+    el('div', {className: 'more'}, what.join(' · ')));
+  if (!e.ready && e.problem) row.append(el('div', {className: 'more problem'}, sentence(e.problem)));
+  if (e.ready && e.client) {
+    const c = [(e.inUse ? 'Client ' : 'Last client ') + e.client + ', ' + (e.inUse ? 'for ' + span(e.since) : 'quiet for ' + span(e.quiet))];
+    if (e.rate && !e.refused) c.push(e.rate);
+    row.append(el('div', {className: 'more'}, c.join(' · ')));
+    if (e.refused) row.append(el('div', {className: 'more warn'}, 'The client asked for ' + e.rate + ', which this encoder cannot do.' + (e.software ? ' That takes a stick.' : '')));
+  }
+  if (e.encoded || e.decoded)
+    row.append(el('div', {className: 'more'}, e.encoded.toLocaleString() + ' frames encoded · ' + e.decoded.toLocaleString() + ' decoded'));
+  return row;
+}
+
+let drawn = '';
+function drawStatus(s) {
+  show($('about'), [s.version, s.host, 'up ' + span(s.uptime * 1000)].filter(Boolean).join(' · '));
+  // Drawn only when something shown is different.
+  const rows = s.encoders.map(encoderRow), now = rows.map(r => r.outerHTML).join('');
+  if (now !== drawn) { $('encoders').replaceChildren(...rows); drawn = now; }
+
+  const ports = [...new Set(s.encoders.map(e => e.port))];
+  show($('connect'), 'Set your program to use an AMBE server at ' + location.hostname + ', UDP port ' + ports.join(' or ') + '.'
+    + (s.dropped ? ' Packets ignored so far: ' + s.dropped.toLocaleString() + ' (the log says why).' : ''));
+
+  const v = s.vocoder, running = v.state === 'running';
+  show($('vocoder'), running ? 'Installing… This can take a few minutes.' : v.installed ? 'Installed.'
+    : v.unavailable ? 'Not installed. ' + v.unavailable
+    : v.state === 'failed' ? 'The installation failed.' : 'Not installed.');
+  $('vocoder').className = v.state === 'failed' && !v.installed ? 'problem' : '';
+  $('install').hidden = v.installed || running || !!v.unavailable;
+  show($('install'), v.state === 'failed' ? 'Try again' : 'Install');
+  const out = $('output'), atEnd = out.scrollTop + out.clientHeight >= out.scrollHeight - 8;
+  out.hidden = !v.output || (v.installed && !running);
+  show(out, v.output);
+  if (atEnd) out.scrollTop = out.scrollHeight;
+
+  const log = $('log'), end = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+  show(log, s.log.map(l => new Date(l.time).toLocaleString(undefined, {dateStyle: 'short', timeStyle: 'medium'}) + '  ' + l.text).join('\n'));
+  if (end) log.scrollTop = log.scrollHeight;
+}
+
+async function poll() {
+  try {
+    drawStatus(await call('api/status', {signal: AbortSignal.timeout(5000)}));
+    if (!$('offline').hidden) loadSettings(false);
+    $('offline').hidden = true;
+  } catch {
+    $('offline').hidden = false;
+  }
+  setTimeout(poll, document.hidden ? 5000 : 1000);
+}
+
+// ---- Settings
+
+let saved = null;   // the settings on the server
+let edited = null;  // the ones in the form
+let devices = [];
+
+const changed = () => JSON.stringify(saved) !== JSON.stringify(edited);
+
+// complete gives every encoder the same fields, so that settings compare.
+function complete(s) {
+  return {idle: s.idle, encoders: s.encoders.map(e => ({name: e.name, type: e.type, port: e.port, device: e.device || '', baud: e.baud || 0}))};
+}
+
+async function loadSettings(first) {
+  try {
+    const r = await call('api/settings');
+    devices = r.devices;
+    const keep = !first && saved && changed();
+    saved = complete(r.settings);
+    if (!keep) edited = structuredClone(saved);
+    drawForm();
+  } catch (err) {
+    if (first) setTimeout(loadSettings, 2000, true);
+  }
+}
+
+function select(value, options, set) {
+  const s = el('select', {onchange: () => { set(s.value); drawForm(); }},
+    ...options.map(([v, text]) => el('option', {value: v}, text)));
+  s.value = value;
+  return s;
+}
+
+function encoderFields(e, i) {
+  const all = edited.encoders, stick = e.type === 'stick';
+  const ports = [['auto', 'Find the stick']];
+  for (const d of devices) ports.push([d.path, d.name]);
+  if (stick && !ports.some(p => p[0] === e.device)) ports.push([e.device, e.device + ' (not there now)']);
+  const name = el('input', {value: e.name, maxLength: 40, required: true, oninput: () => { e.name = name.value; buttons(); }});
+  const port = el('input', {type: 'number', value: e.port, min: 1024, max: 65535, required: true, oninput: () => { e.port = port.valueAsNumber || 0; buttons(); }});
+  return el('fieldset', {ariaLabel: 'Encoder ' + (i + 1)},
+    el('label', {className: 'w-name'}, 'Name', name),
+    el('label', {className: 'w-type'}, 'Type', select(e.type, [['stick', 'AMBE stick'], ['software', 'Software vocoder']], v => {
+      e.type = v;
+      e.device = v === 'stick' ? 'auto' : '';
+      e.baud = 0;
+    })),
+    el('label', {className: 'w-port'}, 'UDP port', port),
+    el('div', {className: 'w-buttons'},
+      el('button', {type: 'button', title: 'Move up: the first free one is used', ariaLabel: 'Move ' + e.name + ' up', disabled: i === 0,
+        onclick: () => { all.splice(i - 1, 0, ...all.splice(i, 1)); drawForm(); }}, '↑'),
+      el('button', {type: 'button', ariaLabel: 'Remove ' + e.name, disabled: all.length === 1,
+        onclick: () => { all.splice(i, 1); drawForm(); }}, 'Remove')),
+    stick ? el('label', {className: 'w-device'}, 'Serial port', select(e.device, ports, v => { e.device = v; })) : null,
+    stick ? el('label', {className: 'w-baud'}, 'Speed', select(String(e.baud), [['0', 'Find it out'], ['460800', '460800'], ['230400', '230400 (older sticks)']], v => { e.baud = Number(v); })) : null);
+}
+
+function buttons() {
+  const c = changed();
+  $('save').disabled = $('undo').disabled = !c;
+  if (c) message('');
+}
+
+function message(text, bad) {
+  $('saved').textContent = text;
+  $('saved').className = bad ? 'problem' : 'muted';
+}
+
+function drawForm() {
+  $('rows').replaceChildren(...edited.encoders.map(encoderFields));
+  $('idle').value = edited.idle;
+  $('add-stick').disabled = $('add-software').disabled = edited.encoders.length >= 16;
+  buttons();
+}
+
+function add(type) {
+  const names = edited.encoders.map(e => e.name);
+  let n = names.length + 1;
+  while (names.includes('Encoder ' + n)) n++;
+  const port = edited.encoders.length ? edited.encoders[0].port : 2460;
+  edited.encoders.push({name: 'Encoder ' + n, type, port, device: type === 'stick' ? 'auto' : '', baud: 0});
+  drawForm();
+}
+
+$('add-stick').onclick = () => add('stick');
+$('add-software').onclick = () => add('software');
+$('idle').oninput = () => { edited.idle = $('idle').valueAsNumber || 0; buttons(); };
+$('undo').onclick = () => { edited = structuredClone(saved); drawForm(); message(''); };
+$('form').onsubmit = async event => {
+  event.preventDefault();
+  $('save').disabled = true;
+  try {
+    saved = complete(await call('api/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(edited)}));
+    edited = structuredClone(saved);
+    drawForm();
+    message('Saved.');
+  } catch (err) {
+    buttons();
+    message(sentence(err.message), true);
+  }
+};
+
+$('install').onclick = async () => {
+  $('install').disabled = true;
+  $('install-error').textContent = '';
+  try {
+    await call('api/vocoder/install', {method: 'POST'});
+  } catch (err) {
+    $('install-error').textContent = sentence(err.message);
+  }
+  $('install').disabled = false;
+};
+
+// A stick that was plugged in is to be in the list; not while someone chooses.
+setInterval(() => {
+  if (saved && !document.hidden && !$('form').contains(document.activeElement)) loadSettings(false);
+}, 5000);
+
+loadSettings(true);
+poll();
+</script>
+</body>
+</html>

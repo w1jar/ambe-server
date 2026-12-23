@@ -10,12 +10,6 @@ import (
 	"github.com/w1jar/ambe-server/internal/dv3k"
 )
 
-// Rate-setting control fields.
-const (
-	FieldRateT = 0x09
-	FieldRateP = 0x0A
-)
-
 // Product is what the emulated chip calls itself.
 const Product = "AMBE3000-EMU"
 
@@ -75,12 +69,12 @@ func (c *Chip) answer(p []byte) []byte {
 		case dv3k.FieldParityMode:
 			c.parity = len(body) > 1 && body[1] != 0
 			out = []byte{id, 0}
-		case FieldRateT:
+		case dv3k.FieldRateT:
 			if len(body) > 1 {
 				c.rate = body[1]
 			}
 			out = []byte{id, 0}
-		case FieldRateP:
+		case dv3k.FieldRateP:
 			if len(body) > 12 {
 				c.rate = body[12]
 			}
